@@ -1,0 +1,407 @@
+division:
+  name: "Greater Kolkata Mega-Network (ER Howrah + ER Sealdah + SER Kharagpur)"
+  slug: "greater_kolkata_mega"
+  bbox: [86.25, 21.00, 89.05, 25.35]
+
+dem_tiles:
+  tiles:
+    - [21, 86]
+    - [21, 87]
+    - [21, 88]
+    - [22, 86]
+    - [22, 87]
+    - [22, 88]
+    - [23, 87]
+    - [23, 88]
+    - [24, 87]
+    - [24, 88]
+    - [25, 87]
+    - [25, 88]
+  s3_base: "https://copernicus-dem-30m.s3.amazonaws.com"
+
+terminals:
+  # Unified Cross-Zone / Cross-Division Terminals
+  HWH: 23
+  SDAH: 21
+  KGP: 12
+  BWN: 8
+  BDC: 7
+  DDJ: 6
+  NH: 6
+  SRC: 6
+  RHA: 6
+  KWAE: 5
+  KOAA: 5
+  RPH: 4
+  AZ: 4
+  BHW: 4
+  KNJ: 4
+  BT: 4
+  BLN: 4
+  SPR: 4
+  BRP: 4
+  SHM: 4
+  PKU: 4
+  BLS: 4
+  BHC: 4
+  BNJ: 3
+  LGL: 3
+  TMZ: 3
+  HLZ: 3
+  DGHA: 3
+  MDN: 3
+  DUMK: 2
+  GOGT: 2
+  BRMH: 2
+
+corridors:
+  # === ER HOWRAH DIVISION (12 Corridors) ===
+  - id: "hwh_bwn_chord"
+    name: "Howrah-Barddhaman Chord"
+    track_type: "double"
+    mps_kmh: 130.0
+    section_id: "ChordLine"
+    segment_m: 1400.0
+    via_anchors: ["HWH", "LLH", "DKAE", "CDAE", "GRAE", "MSAE", "SKG", "BWN"]
+    loop_stations: ["DKAE", "KQU", "MSAE", "SKG"]
+
+  - id: "hwh_bdc_bwn_main"
+    name: "Howrah-Bandel-Barddhaman Main"
+    track_type: "quadruple"
+    mps_kmh: 130.0
+    section_id: "MainLine"
+    segment_m: 1400.0
+    via_anchors: ["HWH", "LLH", "SRP", "BDC", "ADST", "PDA", "MYM", "SKG", "BWN"]
+    loop_stations: ["SHE", "BDC", "MYM", "SKG"]
+
+  - id: "llh_brmh_branch"
+    name: "Liluah-Belur Math Branch"
+    track_type: "single"
+    mps_kmh: 60.0
+    section_id: "BranchLink"
+    segment_m: 600.0
+    via_anchors: ["LLH", "BRMH"]
+    crossing_stations: []
+
+  - id: "dkae_cc_link"
+    name: "Dankuni-Calcutta Chord Link (Vivekananda Setu)"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["DKAE", "BLYG", "DAKE", "BARN", "DDJ"]
+    loop_stations: []
+
+  - id: "bdc_nh_branch"
+    name: "Bandel-Hooghly Ghat-Naihati (Sampreeti Bridge)"
+    track_type: "double"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["BDC", "HGY", "NH"]
+    loop_stations: []
+
+  - id: "she_tak_gogt"
+    name: "Sheoraphuli-Tarakeswar-Goghat Branch"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "TarakeswarBranch"
+    segment_m: 1800.0
+    via_anchors: ["SHE", "SIU", "NKL", "HPL", "TAK", "AMBG", "GOGT"]
+    crossing_stations: ["SIU", "HPL", "TAK", "AMBG"]
+
+  - id: "bwn_bhw_sahibganj"
+    name: "Barddhaman-Barharwa Sahibganj Loop"
+    track_type: "double"
+    mps_kmh: 120.0
+    section_id: "SahibganjLoop"
+    segment_m: 2000.0
+    via_anchors: ["BWN", "KAN", "GKH", "BHP", "AMP", "SNT", "RPH", "NHT", "PKR", "BHW"]
+    loop_stations: ["KAN", "BHP", "AMP", "SNT", "RPH", "NHT", "PKR"]
+
+  - id: "rph_dumk_branch"
+    name: "Rampurhat-Dumka Branch"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["RPH", "DUMK"]
+    crossing_stations: []
+
+  - id: "bdc_kwae_az_bhw"
+    name: "Bandel-Katwa-Azimganj-Barharwa"
+    track_type: "double"
+    mps_kmh: 110.0
+    section_id: "BandelKatwaAzimganj"
+    segment_m: 2200.0
+    via_anchors: ["BDC", "ABKA", "KWAE", "AZ", "JRLE", "BHW"]
+    loop_stations: ["ABKA", "KWAE", "AZ", "JRLE"]
+
+  - id: "az_nht_link"
+    name: "Azimganj-Nalhati Link"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["AZ", "NHT"]
+    crossing_stations: []
+
+  - id: "bwn_kwae_branch"
+    name: "Barddhaman-Katwa Link"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["BWN", "BGNA", "KWAE"]
+    crossing_stations: ["BGNA"]
+
+  - id: "amp_kwae_branch"
+    name: "Ahmadpur-Katwa Link"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["AMP", "KWAE"]
+    crossing_stations: []
+
+  # === ER SEALDAH DIVISION (12 Corridors) ===
+  - id: "sdah_rha_gede"
+    name: "Sealdah-Ranaghat-Gede Main"
+    track_type: "quadruple"
+    mps_kmh: 110.0
+    section_id: "MainLine"
+    segment_m: 1500.0
+    via_anchors: ["SDAH", "DDJ", "BP", "NH", "KYI", "RHA", "GEDE"]
+    loop_stations: ["BP", "NH", "KYI", "RHA"]
+
+  - id: "rha_knj_lgl"
+    name: "Ranaghat-Krishnanagar-Lalgola Trunk"
+    track_type: "double"
+    mps_kmh: 110.0
+    section_id: "SahibganjLoop"
+    segment_m: 2000.0
+    via_anchors: ["RHA", "KLNP", "KNJ", "BPC", "LGL"]
+    loop_stations: ["KLNP", "KNJ", "BPC"]
+
+  - id: "klnp_stb_knj"
+    name: "Kalinarayanpur-Shantipur-Krishnanagar Branch"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 1600.0
+    via_anchors: ["KLNP", "STB", "KNJ"]
+    crossing_stations: ["STB"]
+
+  - id: "ddj_bt_bnj"
+    name: "Dum Dum-Barasat-Bangaon Line"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "ChordLine"
+    segment_m: 1600.0
+    via_anchors: ["DDJ", "DDC", "BT", "HB", "BNJ"]
+    loop_stations: ["BT", "HB"]
+
+  - id: "bt_hnb_branch"
+    name: "Barasat-Basirhat-Hasnabad Branch"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 1800.0
+    via_anchors: ["BT", "BSHT", "HNB"]
+    crossing_stations: ["BHKA", "HRO", "MPE", "BSHT"]
+
+  - id: "rha_bnj_branch"
+    name: "Ranaghat-Bangaon Link"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 1800.0
+    via_anchors: ["RHA", "BNJ"]
+    crossing_stations: []
+
+  - id: "kyi_klym_spur"
+    name: "Kalyani-Kalyani Simanta Spur"
+    track_type: "single"
+    mps_kmh: 70.0
+    section_id: "BranchLink"
+    segment_m: 1000.0
+    via_anchors: ["KYI", "KLYM"]
+    crossing_stations: []
+
+  - id: "sdah_bln_dh"
+    name: "Sealdah-Ballygunge-Diamond Harbour"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "BandelKatwaAzimganj"
+    segment_m: 1500.0
+    via_anchors: ["SDAH", "PQS", "BLN", "SPR", "BRP", "MGT", "DH"]
+    loop_stations: ["BLN", "SPR", "BRP", "MGT"]
+
+  - id: "bln_mjt_bgb"
+    name: "Ballygunge-Majerhat-Budge Budge"
+    track_type: "double"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 1400.0
+    via_anchors: ["BLN", "MJT", "KBGB"]
+    loop_stations: ["MJT"]
+
+  - id: "spr_cg_branch"
+    name: "Sonarpur-Canning Branch"
+    track_type: "double"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 1600.0
+    via_anchors: ["SPR", "CHT", "CG"]
+    loop_stations: ["CHT"]
+
+  - id: "brp_lkpr_nmka"
+    name: "Baruipur-Lakshmikantapur-Namkhana"
+    track_type: "single"
+    mps_kmh: 85.0
+    section_id: "TarakeswarBranch"
+    segment_m: 2000.0
+    via_anchors: ["BRP", "JNM", "LKPR", "KWDP", "NMKA"]
+    crossing_stations: ["JNM", "LKPR", "KWDP"]
+
+  - id: "kolkata_circular"
+    name: "Kolkata Circular Railway"
+    track_type: "single"
+    mps_kmh: 60.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["MJT", "BBDB", "KOAA", "DDJ"]
+    crossing_stations: ["BBDB", "KOAA"]
+
+  # === SER KHARAGPUR DIVISION (9 Corridors) ===
+  - id: "hwh_kgp_rhe_main"
+    name: "Howrah-Kharagpur-Rakha Mines Trunk"
+    track_type: "quadruple"
+    mps_kmh: 130.0
+    section_id: "MainLine"
+    segment_m: 2000.0
+    via_anchors: ["HWH", "SRC", "ULB", "MCA", "PKU", "KGP", "JGM", "GTS", "RHE"]
+    loop_stations: ["ULB", "MCA", "PKU", "KGP", "JGM", "GTS"]
+
+  - id: "src_shm_branch"
+    name: "Santragachi-Shalimar Branch"
+    track_type: "double"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["SRC", "PDPK", "SHM"]
+    loop_stations: []
+
+  - id: "src_amz_branch"
+    name: "Santragachi-Bargachia-Amta Branch"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "TarakeswarBranch"
+    segment_m: 1800.0
+    via_anchors: ["SRC", "BKNM", "BAC", "AMTA"]
+    crossing_stations: ["BAC"]
+
+  - id: "pku_tmz_hlz"
+    name: "Panskura-Tamluk-Haldia Port Line"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "BandelKatwaAzimganj"
+    segment_m: 1800.0
+    via_anchors: ["PKU", "TMZ", "DZK", "HLZ"]
+    loop_stations: ["TMZ", "DZK"]
+
+  - id: "tmz_dgha_branch"
+    name: "Tamluk-Kanthi-Digha Branch"
+    track_type: "single"
+    mps_kmh: 100.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["TMZ", "KATI", "DGHA"]
+    crossing_stations: ["KATI"]
+
+  - id: "kgp_bls_bhc_main"
+    name: "Kharagpur-Balasore-Bhadrak Trunk"
+    track_type: "double"
+    mps_kmh: 130.0
+    section_id: "ChordLine"
+    segment_m: 2000.0
+    via_anchors: ["KGP", "HIJ", "BLDA", "JER", "ROP", "BLS", "SORO", "BHC"]
+    loop_stations: ["BLDA", "JER", "ROP", "BLS", "SORO"]
+
+  - id: "rop_bgy_branch"
+    name: "Rupsa-Baripada-Bangriposi Branch"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 2200.0
+    via_anchors: ["ROP", "BPO", "BGY"]
+    crossing_stations: ["BPO"]
+
+  - id: "kgp_mdn_branch"
+    name: "Kharagpur-Midnapore Branch"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "SahibganjLoop"
+    segment_m: 1500.0
+    via_anchors: ["KGP", "GMDN", "MDN"]
+    loop_stations: []
+
+  - id: "bls_gnpr_spur"
+    name: "Balasore-Gopinathpur Nilgiri Spur"
+    track_type: "single"
+    mps_kmh: 70.0
+    section_id: "BranchLink"
+    segment_m: 1800.0
+    via_anchors: ["BLS", "GPNB"]
+    crossing_stations: []
+
+  # === CROSS-ZONE INTERCHANGE #34: ANDUL-CALCUTTA CHORD LINK (SER <-> ER) ===
+  - id: "adl_dkae_accl"
+    name: "Andul-Calcutta Chord Link (ACCL)"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "BranchLink"
+    segment_m: 1400.0
+    via_anchors: ["ADL", "DKAE"]
+    loop_stations: []
+
+through_routes:
+  # Cross-Division: ER Sealdah <-> Vivekananda Setu (DKAE-DDJ) <-> ER Howrah Chord
+  - id: "sdah_dkae_bwn_thru"
+    legs:
+      - { corridor: "sdah_rha_gede", dir: "Up", from_station: "SDAH", to_station: "DDJ" }
+      - { corridor: "dkae_cc_link", dir: "Down", from_station: "DDJ", to_station: "DKAE" }
+      - { corridor: "hwh_bwn_chord", dir: "Up", from_station: "DKAE", to_station: "BWN" }
+
+  # Cross-Division: ER Sealdah <-> Sampreeti Bridge (NH-BDC) <-> ER Howrah Main
+  - id: "sdah_nh_bdc_bwn_thru"
+    legs:
+      - { corridor: "sdah_rha_gede", dir: "Up", from_station: "SDAH", to_station: "NH" }
+      - { corridor: "bdc_nh_branch", dir: "Down", from_station: "NH", to_station: "BDC" }
+      - { corridor: "hwh_bdc_bwn_main", dir: "Up", from_station: "BDC", to_station: "BWN" }
+
+  # Cross-Zone: SER Kharagpur <-> ACCL (ADL-DKAE) <-> ER Howrah Chord
+  - id: "kgp_adl_dkae_bwn_thru"
+    legs:
+      - { corridor: "hwh_kgp_rhe_main", dir: "Down", from_station: "KGP", to_station: "ADL" }
+      - { corridor: "adl_dkae_accl", dir: "Up", from_station: "ADL", to_station: "DKAE" }
+      - { corridor: "hwh_bwn_chord", dir: "Up", from_station: "DKAE", to_station: "BWN" }
+
+  # Cross-Zone: SER Kharagpur <-> ACCL <-> Vivekananda Setu <-> ER Sealdah
+  - id: "kgp_adl_dkae_rha_thru"
+    legs:
+      - { corridor: "hwh_kgp_rhe_main", dir: "Down", from_station: "KGP", to_station: "ADL" }
+      - { corridor: "adl_dkae_accl", dir: "Up", from_station: "ADL", to_station: "DKAE" }
+      - { corridor: "dkae_cc_link", dir: "Up", from_station: "DKAE", to_station: "DDJ" }
+      - { corridor: "sdah_rha_gede", dir: "Up", from_station: "DDJ", to_station: "RHA" }
+
+rerouting_diamonds:
+  - id: "hwh_bwn_diamond"
+    endpoints: ["HWH", "BWN"]
+    corridors: ["hwh_bwn_chord", "hwh_bdc_bwn_main"]
+  - id: "north_trunk_diamond"
+    endpoints: ["BWN", "BHW"]
+    corridors: ["bwn_bhw_sahibganj", "bdc_kwae_az_bhw"]
+  - id: "sdah_bwn_diamond"
+    endpoints: ["SDAH", "BWN"]
+    corridors: ["sdah_dkae_bwn_thru", "sdah_nh_bdc_bwn_thru"]

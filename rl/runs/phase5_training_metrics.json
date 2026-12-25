@@ -1,0 +1,23 @@
+{
+  "device": "cpu",
+  "stress_mix": true,
+  "total_steps": 130203,
+  "wall_time_s": 919.21,
+  "best_val_3reg_pwd": 1225518.8,
+  "history": [
+    {
+      "iter": 3,
+      "global_steps": 65195,
+      "elapsed_s": 536.75,
+      "val_3scn_pwd": 1225518.8,
+      "val_min_comp": 0.9991
+    },
+    {
+      "iter": 6,
+      "global_steps": 130203,
+      "elapsed_s": 919.21,
+      "val_3scn_pwd": 1225518.8,
+      "val_min_comp": 0.9991
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+division:
+  name: "Howrah Division (ER) — 100% Complete"
+  slug: "howrah_division_full"
+  bbox: [87.20, 22.50, 88.55, 25.35]
+
+dem_tiles:
+  lat_range: [22, 25]
+  lon_range: [87, 88]
+  s3_base: "https://copernicus-dem-30m.s3.amazonaws.com"
+
+terminals:
+  HWH: 23
+  BWN: 8
+  BDC: 7
+  KWAE: 5
+  RPH: 4
+  AZ: 4
+  BHW: 4
+  NH: 6
+  DUMK: 2
+  GOGT: 2
+  BRMH: 2
+
+corridors:
+  - id: "hwh_bwn_chord"
+    name: "Howrah-Barddhaman Chord"
+    track_type: "double"
+    mps_kmh: 130.0
+    section_id: "ChordLine"
+    segment_m: 1400.0
+    via_anchors: ["HWH", "LLH", "DKAE", "CDAE", "GRAE", "MSAE", "SKG", "BWN"]
+    loop_stations: ["DKAE", "KQU", "MSAE", "SKG"]
+
+  - id: "hwh_bdc_bwn_main"
+    name: "Howrah-Bandel-Barddhaman Main"
+    track_type: "quadruple"
+    mps_kmh: 130.0
+    section_id: "MainLine"
+    segment_m: 1400.0
+    via_anchors: ["HWH", "LLH", "SRP", "BDC", "ADST", "PDA", "MYM", "SKG", "BWN"]
+    loop_stations: ["SHE", "BDC", "MYM", "SKG"]
+
+  - id: "llh_brmh_branch"
+    name: "Liluah-Belur Math Branch"
+    track_type: "single"
+    mps_kmh: 60.0
+    section_id: "BranchLink"
+    segment_m: 600.0
+    via_anchors: ["LLH", "BRMH"]
+    crossing_stations: []
+
+  - id: "dkae_cc_link"
+    name: "Dankuni-Calcutta Chord Link"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["DKAE", "BLYG", "DAKE"]
+    loop_stations: []
+
+  - id: "bdc_nh_branch"
+    name: "Bandel-Hooghly Ghat-Naihati Branch"
+    track_type: "double"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["BDC", "HGY", "NH"]
+    loop_stations: []
+
+  - id: "she_tak_gogt"
+    name: "Sheoraphuli-Tarakeswar-Goghat Branch"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "TarakeswarBranch"
+    segment_m: 1800.0
+    via_anchors: ["SHE", "SIU", "NKL", "HPL", "TAK", "AMBG", "GOGT"]
+    crossing_stations: ["SIU", "HPL", "TAK", "AMBG"]
+
+  - id: "bwn_bhw_sahibganj"
+    name: "Barddhaman-Barharwa Sahibganj Loop"
+    track_type: "double"
+    mps_kmh: 120.0
+    section_id: "SahibganjLoop"
+    segment_m: 2000.0
+    via_anchors: ["BWN", "KAN", "GKH", "BHP", "AMP", "SNT", "RPH", "NHT", "PKR", "BHW"]
+    loop_stations: ["KAN", "BHP", "AMP", "SNT", "RPH", "NHT", "PKR"]
+
+  - id: "rph_dumk_branch"
+    name: "Rampurhat-Dumka Branch"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["RPH", "DUMK"]
+    crossing_stations: []
+
+  - id: "bdc_kwae_az_bhw"
+    name: "Bandel-Katwa-Azimganj-Barharwa"
+    track_type: "double"
+    mps_kmh: 110.0
+    section_id: "BandelKatwaAzimganj"
+    segment_m: 2200.0
+    via_anchors: ["BDC", "ABKA", "KWAE", "AZ", "JRLE", "BHW"]
+    loop_stations: ["ABKA", "KWAE", "AZ", "JRLE"]
+
+  - id: "az_nht_link"
+    name: "Azimganj-Nalhati Link"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["AZ", "NHT"]
+    crossing_stations: []
+
+  - id: "bwn_kwae_branch"
+    name: "Barddhaman-Katwa Link"
+    track_type: "single"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["BWN", "BGNA", "KWAE"]
+    crossing_stations: ["BGNA"]
+
+  - id: "amp_kwae_branch"
+    name: "Ahmadpur-Katwa Link"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["AMP", "KWAE"]
+    crossing_stations: []
+
+rerouting_diamonds:
+  - id: "hwh_bwn_diamond"
+    endpoints: ["HWH", "BWN"]
+    corridors: ["hwh_bwn_chord", "hwh_bdc_bwn_main"]
+  - id: "north_trunk_diamond"
+    endpoints: ["BWN", "BHW"]
+    corridors: ["bwn_bhw_sahibganj", "bdc_kwae_az_bhw"]

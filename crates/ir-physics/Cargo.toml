@@ -1,0 +1,13 @@
+[package]
+name = "ir-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+ir-core = { path = "../ir-core" }
+
+[dev-dependencies]
+proptest.workspace = true

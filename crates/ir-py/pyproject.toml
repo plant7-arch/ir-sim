@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "ir-py"
+version = "0.1.0"
+authors = [{ name = "Rupam Neogi" }]
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.urls]
+Repository = "https://github.com/plant7-arch/ir-sim"
+
+[tool.maturin]
+module-name = "ir_py"
+features = ["pyo3/extension-module"]

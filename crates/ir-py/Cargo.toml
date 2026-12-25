@@ -1,0 +1,20 @@
+[package]
+name = "ir-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ir_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+ir-core = { path = "../ir-core" }
+ir-physics = { path = "../ir-physics" }
+ir-interlocking = { path = "../ir-interlocking" }
+ir-sim = { path = "../ir-sim" }
+pyo3.workspace = true
+numpy.workspace = true
+rayon.workspace = true

@@ -1,0 +1,106 @@
+division:
+  name: "Kharagpur Division (SER)"
+  slug: "kharagpur_division"
+  bbox: [86.25, 21.00, 88.45, 22.80]
+
+dem_tiles:
+  lat_range: [21, 22]
+  lon_range: [86, 88]
+  s3_base: "https://copernicus-dem-30m.s3.amazonaws.com"
+
+terminals:
+  HWH: 23
+  SRC: 6
+  SHM: 4
+  PKU: 4
+  KGP: 12
+  TMZ: 3
+  HLZ: 3
+  DGHA: 3
+  BLS: 4
+  BHC: 4
+  MDN: 3
+
+corridors:
+  - id: "hwh_kgp_rhe_main"
+    name: "Howrah-Kharagpur-Rakha Mines Trunk"
+    track_type: "quadruple"
+    mps_kmh: 130.0
+    section_id: "MainLine"
+    segment_m: 2000.0
+    via_anchors: ["HWH", "SRC", "ULB", "MCA", "PKU", "KGP", "JGM", "GTS", "RHE"]
+    loop_stations: ["ULB", "MCA", "PKU", "KGP", "JGM", "GTS"]
+
+  - id: "src_shm_branch"
+    name: "Santragachi-Shalimar Branch"
+    track_type: "double"
+    mps_kmh: 90.0
+    section_id: "BranchLink"
+    segment_m: 1200.0
+    via_anchors: ["SRC", "PDPK", "SHM"]
+    loop_stations: []
+
+  - id: "src_amz_branch"
+    name: "Santragachi-Bargachia-Amta Branch"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "TarakeswarBranch"
+    segment_m: 1800.0
+    via_anchors: ["SRC", "BKNM", "BAC", "AMTA"]
+    crossing_stations: ["BAC"]
+
+  - id: "pku_tmz_hlz"
+    name: "Panskura-Tamluk-Haldia Port Line"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "BandelKatwaAzimganj"
+    segment_m: 1800.0
+    via_anchors: ["PKU", "TMZ", "DZK", "HLZ"]
+    loop_stations: ["TMZ", "DZK"]
+
+  - id: "tmz_dgha_branch"
+    name: "Tamluk-Kanthi-Digha Branch"
+    track_type: "single"
+    mps_kmh: 100.0
+    section_id: "BranchLink"
+    segment_m: 2000.0
+    via_anchors: ["TMZ", "KATI", "DGHA"]
+    crossing_stations: ["KATI"]
+
+  - id: "kgp_bls_bhc_main"
+    name: "Kharagpur-Balasore-Bhadrak Trunk"
+    track_type: "double"
+    mps_kmh: 130.0
+    section_id: "ChordLine"
+    segment_m: 2000.0
+    via_anchors: ["KGP", "HIJ", "BLDA", "JER", "ROP", "BLS", "SORO", "BHC"]
+    loop_stations: ["BLDA", "JER", "ROP", "BLS", "SORO"]
+
+  - id: "rop_bgy_branch"
+    name: "Rupsa-Baripada-Bangriposi Branch"
+    track_type: "single"
+    mps_kmh: 80.0
+    section_id: "BranchLink"
+    segment_m: 2200.0
+    via_anchors: ["ROP", "BPO", "BGY"]
+    crossing_stations: ["BPO"]
+
+  - id: "kgp_mdn_branch"
+    name: "Kharagpur-Midnapore Branch"
+    track_type: "double"
+    mps_kmh: 100.0
+    section_id: "SahibganjLoop"
+    segment_m: 1500.0
+    via_anchors: ["KGP", "GMDN", "MDN"]
+    loop_stations: []
+
+  - id: "bls_gnpr_spur"
+    name: "Balasore-Gopinathpur Nilgiri Spur"
+    track_type: "single"
+    mps_kmh: 70.0
+    section_id: "BranchLink"
+    segment_m: 1800.0
+    via_anchors: ["BLS", "GPNB"]
+    crossing_stations: []
+
+rerouting_diamonds: []

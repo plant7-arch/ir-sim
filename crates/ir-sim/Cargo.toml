@@ -1,0 +1,21 @@
+[package]
+name = "ir-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+ir-core = { path = "../ir-core" }
+ir-physics = { path = "../ir-physics" }
+ir-interlocking = { path = "../ir-interlocking" }
+serde.workspace = true
+serde_json.workspace = true
+bincode.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

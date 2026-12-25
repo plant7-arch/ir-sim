@@ -1,0 +1,27 @@
+# Rust & Python build artifacts
+/target/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.cargo/config.toml
+
+# Raw external datasets (OSM PBF, Copernicus DEM COG GeoTIFFs, GTFS ZIPs, Parquet)
+data/raw/
+
+# Compiled corridor snapshots & large replay traces (reproducible via etl/build_division_auto.py)
+data/corridors/*.json
+data/corridors/*.bin
+viewer/data/*.json
+
+# RL logs & intermediate model checkpoints (keep only the 252 KiB frozen Phase 5 GNN checkpoint)
+rl/logs/
+*.pt
+!rl/checkpoints/best_hierarchical_gnn.pt
+
+# Editor / OS temp files
+*.swp
+*~
+.DS_Store

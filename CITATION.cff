@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use IR-Sim in your research or engineering work, please cite it as below."
+title: "IR-Sim: Indian Railways Digital Twin and Hierarchical GNN+RL Signal Controller"
+version: "0.1.0"
+date-released: "2026-12-25"
+license: MIT
+repository-code: "https://github.com/plant7-arch/ir-sim"
+authors:
+  - family-names: "Neogi"
+    given-names: "Rupam"
+    alias: "plant7-arch"

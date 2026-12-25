@@ -1,0 +1,2539 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::f64::consts::TAU;
+
+use ir_core::{CircuitId, Direction, MultiBlockTrain, TrackGraph, TrackKind, TraversalDir};
+use ir_interlocking::{
+    kavach::count_spads_in_step, supervise_control, Aspect, DispatchAction, InterlockingState,
+    KavachConfig, PointPosition, RouteId, SignalId, SpeedRestriction,
+};
+use ir_physics::{step_train, TrainConsist, TrainControl};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+use crate::clock::{EventClock, SimEventKind};
+use crate::disruptions::{
+    generate_caution_orders, generate_division_disruptions, generate_stress_preset_disruptions,
+    is_fog_window, CautionOrder, DelayProfile, DivisionDisruption, ScenarioConfig, SeasonalRegime,
+    StressPreset,
+};
+use crate::engine::SimConfig;
+use crate::freight::generate_freight_services;
+use crate::rl_env::{F_FOCAL, F_NODE, N_ACTIONS, N_LOCAL};
+use crate::snapshot::{SectionId, SimWorld};
+use crate::timetable::{CorridorDirection, TrainPriority, TrainService};
+use crate::trace::{FrameTrainSample, TraceRecorder};
+
+pub const F_COORD: usize = 20;
+pub const N_COORD_ACTIONS: usize = 2;
+
+/// Audited section-boundary transition record for conservation verification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionHandoff {
+    pub train_id: usize,
+    pub from_section: SectionId,
+    pub to_section: SectionId,
+    pub t_s: f64,
+    pub speed_m_s: f64,
+    pub length_m: f64,
+    pub delay_s: f64,
+}
+
+/// Two-level hierarchical observation returned by `DivisionRlEnv`.
+#[derive(Debug, Clone)]
+pub struct DivisionObservation {
+    /// `1` = Level 1 Division Coordinator (`Discrete(2)`), `2` = Level 2 Local Junction (`Discrete(5)`).
+    pub decision_level: u8,
+    pub coord_feats: [f32; F_COORD],
+    pub coord_mask: [bool; N_COORD_ACTIONS],
+    pub node_feats: [[f32; F_NODE]; N_LOCAL],
+    pub adj_mask: [[f32; N_LOCAL]; N_LOCAL],
+    pub focal_feats: [f32; F_FOCAL],
+    pub local_mask: [bool; N_ACTIONS],
+}
+
+impl Default for DivisionObservation {
+    fn default() -> Self {
+        Self {
+            decision_level: 2,
+            coord_feats: [0.0; F_COORD],
+            coord_mask: [true, false],
+            node_feats: [[0.0; F_NODE]; N_LOCAL],
+            adj_mask: [[0.0; N_LOCAL]; N_LOCAL],
+            focal_feats: [0.0; F_FOCAL],
+            local_mask: [true, false, false, false, false],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DivisionEpisodeSummary {
+    pub seed: u64,
+    pub trains_scheduled: usize,
+    pub trains_completed: usize,
+    pub completion_rate: f64,
+    pub priority_weighted_delay_s: f64,
+    pub express_p50_delay_s: f64,
+    pub express_p90_delay_s: f64,
+    pub emu_p50_delay_s: f64,
+    pub emu_p90_delay_s: f64,
+    pub freight_p50_delay_s: f64,
+    pub freight_scheduled: usize,
+    pub freight_completed: usize,
+    pub loop_overtakes: usize,
+    pub dynamic_reroutes: usize,
+    pub handoffs_logged: usize,
+    pub handoff_violations: usize,
+    pub spads: usize,
+    pub collisions: usize,
+    pub decision_steps: usize,
+    pub coord_decisions: usize,
+    pub local_decisions: usize,
+    pub sim_train_hours: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DivisionStepOutcome {
+    pub obs: DivisionObservation,
+    pub reward: f32,
+    pub terminated: bool,
+    pub truncated: bool,
+    pub terminal_info: Option<DivisionEpisodeSummary>,
+}
+
+#[derive(Debug, Clone)]
+struct JunctionSpec {
+    home_app_circuit: CircuitId,
+    loop_circuits: Vec<CircuitId>,
+    main_in_route: RouteId,
+    loop_in_route: RouteId,
+    loop_out_route: RouteId,
+    is_single_line: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PendingDecision {
+    Coordinator {
+        service_idx: usize,
+        coord_mask: [bool; N_COORD_ACTIONS],
+    },
+    LocalJunction {
+        active_idx: usize,
+        junction_idx: usize,
+        local_mask: [bool; N_ACTIONS],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DwellState {
+    Running,
+    Dwelling { depart_at_s: f64 },
+}
+
+struct DivActiveTrain {
+    service_idx: usize,
+    assigned_corridor: String,
+    train: MultiBlockTrain,
+    consist: TrainConsist,
+    stop_signals: Vec<(SignalId, f64)>,
+    speed_restrictions: Vec<SpeedRestriction>,
+    next_signal_idx: usize,
+    next_stop_idx: usize,
+    dwell: DwellState,
+    last_eoa_dir_s: f64,
+    last_kavach_braking: bool,
+    last_delay_s: f64,
+    prev_reward_delay_s: f64,
+    hold_until_s: f64,
+    continuous_hold_s: f64,
+    last_section: SectionId,
+    expected_length_m: f64,
+}
+
+#[derive(Debug, Clone)]
+struct CompletedRec {
+    priority: TrainPriority,
+    source: String,
+    final_delay_s: f64,
+}
+
+/// Event-driven, Two-Level Hierarchical Multi-Corridor Division RL Environment.
+pub struct DivisionRlEnv {
+    sim_cfg: SimConfig,
+    scenario_template: ScenarioConfig,
+    mixed_regime: bool,
+    stress_preset: StressPreset,
+    enable_disruptions: bool,
+    explicit_disruptions: Vec<DivisionDisruption>,
+    active_regime: SeasonalRegime,
+    active_fog_cap_m_s: Option<f64>,
+    base_world: SimWorld,
+    delay_profile: Option<DelayProfile>,
+
+    // Static division indices
+    junctions: Vec<JunctionSpec>,
+    home_sig_to_junction: HashMap<SignalId, usize>,
+    loop_sig_to_junction: HashMap<SignalId, usize>,
+    signal_routes: HashMap<SignalId, Vec<(RouteId, usize, bool)>>,
+    circuit_stop_signals: HashMap<CircuitId, Vec<(SignalId, f64, TraversalDir)>>,
+    base_mps: Vec<f64>,
+    junction_subgraphs: Vec<(Vec<CircuitId>, [[f32; N_LOCAL]; N_LOCAL])>,
+
+    // Episode mutable state
+    current_seed: u64,
+    graph: TrackGraph,
+    ei: InterlockingState,
+    services: Vec<TrainService>,
+    freight_scheduled: usize,
+    caution_orders: Vec<CautionOrder>,
+    active_tsrs: Vec<bool>,
+    disruptions: Vec<DivisionDisruption>,
+    blocked_circuits: HashSet<CircuitId>,
+    hwh_platform_cap: usize,
+    bwn_platform_cap: usize,
+    fog_active: bool,
+    clock: EventClock,
+    t: f64,
+    end_time: f64,
+    delayed_spawns: Vec<usize>,
+    pending_coord_spawns: VecDeque<usize>,
+    active: Vec<DivActiveTrain>,
+    completed: Vec<CompletedRec>,
+    handoffs: Vec<SectionHandoff>,
+    handoff_violations: usize,
+    seen_completed_ids: HashSet<usize>,
+    prev_occupied: HashSet<CircuitId>,
+    occ_stamp: Vec<u32>,
+    stamp_counter: u32,
+    pending_decision: Option<PendingDecision>,
+    loop_overtakes: usize,
+    dynamic_reroutes: usize,
+    spads: usize,
+    collisions: usize,
+    decision_steps: usize,
+    coord_decisions: usize,
+    local_decisions: usize,
+    total_train_sim_s: f64,
+    episode_done: bool,
+    trace_interval_s: f64,
+    trace: Option<TraceRecorder>,
+}
+
+impl DivisionRlEnv {
+    pub fn new(
+        world: SimWorld,
+        delay_profile: Option<DelayProfile>,
+        scenario_template: ScenarioConfig,
+    ) -> Self {
+        let mut sim_cfg = SimConfig::default();
+        if world.graph.num_circuits() > 1_000 {
+            // Long ~275 km northern trunks need a 6h drain window for 23:55 departures;
+            // 1.0 s fine_dt_s keeps Kavach braking exact (0 SPADs) while doubling full-division speed.
+            sim_cfg.drain_s = 21_600.0;
+            sim_cfg.fine_dt_s = 1.0;
+        }
+        let base_mps = world.graph.mps.clone();
+
+        let mut circuit_stop_signals: HashMap<CircuitId, Vec<(SignalId, f64, TraversalDir)>> =
+            HashMap::new();
+        for sig in &world.ei.signals {
+            if sig.signal_type.is_stop_signal() {
+                circuit_stop_signals.entry(sig.circuit_id).or_default().push((
+                    sig.id,
+                    sig.offset_m,
+                    sig.dir,
+                ));
+            }
+        }
+
+        let mut signal_routes: HashMap<SignalId, Vec<(RouteId, usize, bool)>> = HashMap::new();
+        for (act_idx, act) in world.ei.action_table().into_iter().enumerate() {
+            if let DispatchAction::SetRoute(rid) = act {
+                let def = &world.ei.routes[rid.index()];
+                signal_routes
+                    .entry(def.entry_signal)
+                    .or_default()
+                    .push((rid, act_idx, def.is_diverging));
+            }
+        }
+
+        let mut junctions = Vec::new();
+        let mut home_sig_to_junction = HashMap::new();
+        let mut loop_sig_to_junction = HashMap::new();
+        for (&sig_id, cands) in &signal_routes {
+            if cands.len() == 2 {
+                let main_opt = cands.iter().find(|&&(_, _, is_div)| !is_div).copied();
+                let loop_opt = cands.iter().find(|&&(_, _, is_div)| is_div).copied();
+                if let (Some((m_rid, _, _)), Some((l_rid, _, _))) = (main_opt, loop_opt) {
+                    let l_def = &world.ei.routes[l_rid.index()];
+                    if let Some(loop_starter) = l_def.exit_signal {
+                        if let Some(out_cands) = signal_routes.get(&loop_starter) {
+                            if let Some(&(lo_rid, _, _)) = out_cands.first() {
+                                let loop_circuits: Vec<CircuitId> = l_def
+                                    .path_circuits
+                                    .iter()
+                                    .copied()
+                                    .filter(|c| world.graph.kinds[c.index()] == TrackKind::Loop)
+                                    .collect();
+                                let is_sl = world.ei.routes[lo_rid.index()]
+                                    .single_line_section
+                                    .is_some();
+                                let j_idx = junctions.len();
+                                junctions.push(JunctionSpec {
+                                    home_app_circuit: l_def.path_circuits[0],
+                                    loop_circuits,
+                                    main_in_route: m_rid,
+                                    loop_in_route: l_rid,
+                                    loop_out_route: lo_rid,
+                                    is_single_line: is_sl,
+                                });
+                                home_sig_to_junction.insert(sig_id, j_idx);
+                                loop_sig_to_junction.insert(loop_starter, j_idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let junction_subgraphs: Vec<_> = junctions
+            .iter()
+            .map(|j| build_local_subgraph(&world.graph, j.home_app_circuit))
+            .collect();
+
+        let num_circuits = base_mps.len();
+        let graph = world.graph.clone();
+        let ei = world.ei.clone();
+        let active_regime = scenario_template.regime;
+        let active_fog_cap_m_s = scenario_template.fog_speed_cap_m_s;
+        let hwh_cap = world
+            .terminal_platforms
+            .get("HWH")
+            .map_or(6, |v| v.len().max(2));
+        let bwn_cap = world
+            .terminal_platforms
+            .get("BWN")
+            .map_or(4, |v| v.len().max(2));
+
+        let mut env = Self {
+            sim_cfg,
+            scenario_template,
+            mixed_regime: false,
+            stress_preset: StressPreset::None,
+            enable_disruptions: true,
+            explicit_disruptions: Vec::new(),
+            active_regime,
+            active_fog_cap_m_s,
+            base_world: world,
+            delay_profile,
+            junctions,
+            home_sig_to_junction,
+            loop_sig_to_junction,
+            signal_routes,
+            circuit_stop_signals,
+            base_mps,
+            junction_subgraphs,
+            current_seed: 0,
+            graph,
+            ei,
+            services: Vec::new(),
+            freight_scheduled: 0,
+            caution_orders: Vec::new(),
+            active_tsrs: Vec::new(),
+            disruptions: Vec::new(),
+            blocked_circuits: HashSet::new(),
+            hwh_platform_cap: hwh_cap,
+            bwn_platform_cap: bwn_cap,
+            fog_active: false,
+            clock: EventClock::new(),
+            t: 0.0,
+            end_time: sim_cfg.horizon_s + sim_cfg.drain_s,
+            delayed_spawns: Vec::new(),
+            pending_coord_spawns: VecDeque::new(),
+            active: Vec::new(),
+            completed: Vec::new(),
+            handoffs: Vec::new(),
+            handoff_violations: 0,
+            seen_completed_ids: HashSet::new(),
+            prev_occupied: HashSet::new(),
+            occ_stamp: vec![0; num_circuits],
+            stamp_counter: 0,
+            pending_decision: None,
+            loop_overtakes: 0,
+            dynamic_reroutes: 0,
+            spads: 0,
+            collisions: 0,
+            decision_steps: 0,
+            coord_decisions: 0,
+            local_decisions: 0,
+            total_train_sim_s: 0.0,
+            episode_done: false,
+            trace_interval_s: 5.0,
+            trace: None,
+        };
+        let seed = env.scenario_template.seed;
+        let _ = env.reset(seed, false);
+        env
+    }
+
+    pub fn with_mixed_regime(mut self, mixed: bool) -> Self {
+        self.mixed_regime = mixed;
+        if mixed {
+            let seed = self.current_seed;
+            let _ = self.reset(seed, false);
+        }
+        self
+    }
+
+    pub fn with_disruptions(mut self, enabled: bool) -> Self {
+        self.enable_disruptions = enabled;
+        self
+    }
+
+    pub fn with_explicit_disruptions(mut self, disruptions: Vec<DivisionDisruption>) -> Self {
+        self.explicit_disruptions = disruptions;
+        self
+    }
+
+    pub fn with_stress_preset(mut self, preset: StressPreset) -> Self {
+        self.stress_preset = preset;
+        if preset != StressPreset::None {
+            let seed = self.current_seed;
+            let _ = self.reset(seed, false);
+        }
+        self
+    }
+
+    pub fn with_trace_interval(mut self, interval_s: f64) -> Self {
+        self.trace_interval_s = interval_s.max(1.0);
+        self
+    }
+
+    fn primary_chord_id(&self) -> &str {
+        if self.base_world.corridor_routes.contains_key("hwh_bwn_chordUp") {
+            "hwh_bwn_chord"
+        } else {
+            "Chord"
+        }
+    }
+
+    fn primary_main_id(&self) -> &str {
+        if self.base_world.corridor_routes.contains_key("hwh_bdc_bwn_mainUp") {
+            "hwh_bdc_bwn_main"
+        } else {
+            "Main"
+        }
+    }
+
+    pub fn handoffs(&self) -> &[SectionHandoff] {
+        &self.handoffs
+    }
+
+    pub fn debug_unfinished(&self) -> (HashMap<String, usize>, HashMap<String, usize>) {
+        let mut act_map: HashMap<String, usize> = HashMap::new();
+        for a in &self.active {
+            let svc = &self.services[a.service_idx];
+            let sch_dep = svc.stops.first().map_or(0.0, |s| s.sch_departure_s);
+            let sch_arr = svc.stops.last().map_or(0.0, |s| s.sch_arrival_s);
+            let total_km = a.train.route_length() / 1000.0;
+            let cur_km = a.train.head_s() / 1000.0;
+            let next_sig = a.stop_signals.get(a.next_signal_idx).map(|&(sid, s)| {
+                (self.ei.signals[sid.index()].name.clone(), s, self.ei.aspect(sid))
+            });
+            let state_str = if a.train.speed() > 0.5 {
+                format!("moving ({:.1} m/s)", a.train.speed())
+            } else if matches!(a.dwell, DwellState::Dwelling { .. }) {
+                format!("{:?}", a.dwell)
+            } else {
+                format!("held at {:?}", next_sig)
+            };
+            println!(
+                "  [ACTIVE]  id={} | class={:?} ({}) | corr={} ({:?}) | sch_dep={:.0}s | sch_arr={:.0}s | {:.2}/{:.2} km | state={} | end_time={:.0}s",
+                svc.train_no, svc.priority, svc.name, a.assigned_corridor, svc.direction, sch_dep, sch_arr, cur_km, total_km, state_str, self.end_time
+            );
+            *act_map.entry(a.assigned_corridor.clone()).or_default() += 1;
+        }
+        let mut del_map: HashMap<String, usize> = HashMap::new();
+        for &si in self.delayed_spawns.iter().chain(self.pending_coord_spawns.iter()) {
+            let svc = &self.services[si];
+            let sch_dep = svc.stops.first().map_or(0.0, |s| s.sch_departure_s);
+            let sch_arr = svc.stops.last().map_or(0.0, |s| s.sch_arrival_s);
+            let total_km = self
+                .base_world
+                .corridor_lengths_m
+                .get(&svc.corridor)
+                .copied()
+                .unwrap_or(0.0)
+                / 1000.0;
+            println!(
+                "  [DELAYED] id={} | class={:?} ({}) | corr={} ({:?}) | sch_dep={:.0}s | sch_arr={:.0}s | 0.00/{:.2} km | state=waiting to spawn | end_time={:.0}s",
+                svc.train_no, svc.priority, svc.name, svc.corridor, svc.direction, sch_dep, sch_arr, total_km, self.end_time
+            );
+            *del_map.entry(svc.corridor.clone()).or_default() += 1;
+        }
+        (act_map, del_map)
+    }
+
+    pub fn reset(&mut self, seed: u64, record_trace: bool) -> DivisionObservation {
+        self.reset_with_label(seed, record_trace, None)
+    }
+
+    pub fn reset_with_label(
+        &mut self,
+        seed: u64,
+        record_trace: bool,
+        dispatcher_label: Option<&str>,
+    ) -> DivisionObservation {
+        self.current_seed = seed;
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+
+        // Resolve episode preset (supporting 25/25/25/25 StressMix training mode)
+        let ep_preset = match self.stress_preset {
+            StressPreset::StressMix => {
+                let b = (seed.wrapping_mul(2_654_435_761) >> 16) % 4;
+                match b {
+                    0 => StressPreset::None,
+                    1 => StressPreset::ChordOutage3h,
+                    2 => StressPreset::ChordSevereTsr4h,
+                    _ => StressPreset::FogCompoundStress,
+                }
+            }
+            other => other,
+        };
+
+        let mut freight_count = self.scenario_template.freight_trains_per_day;
+        match ep_preset {
+            StressPreset::ChordOutage3h => {
+                self.active_regime = SeasonalRegime::Normal;
+                self.active_fog_cap_m_s = None;
+                freight_count = freight_count.max(60);
+            }
+            StressPreset::ChordSevereTsr4h => {
+                self.active_regime = SeasonalRegime::Monsoon;
+                self.active_fog_cap_m_s = None;
+                freight_count = freight_count.max(60);
+            }
+            StressPreset::FogCompoundStress => {
+                self.active_regime = SeasonalRegime::WinterFog;
+                self.active_fog_cap_m_s = Some(75.0 / 3.6);
+                freight_count = freight_count.max(60);
+            }
+            StressPreset::None | StressPreset::StressMix => {
+                if self.mixed_regime {
+                    let bucket = (seed.wrapping_mul(2_654_435_761) >> 16) % 100;
+                    self.active_regime = if bucket < 40 {
+                        SeasonalRegime::Normal
+                    } else if bucket < 70 {
+                        SeasonalRegime::Monsoon
+                    } else {
+                        SeasonalRegime::WinterFog
+                    };
+                    self.active_fog_cap_m_s = if self.active_regime == SeasonalRegime::WinterFog {
+                        Some(75.0 / 3.6)
+                    } else {
+                        None
+                    };
+                } else {
+                    self.active_regime = self.scenario_template.regime;
+                    self.active_fog_cap_m_s = self.scenario_template.fog_speed_cap_m_s;
+                }
+            }
+        }
+
+        self.graph = self.base_world.graph.clone();
+        self.graph.switch_positions.fill(PointPosition::Normal);
+        self.ei = self.base_world.ei.clone();
+
+        let mut services = self.base_world.timetable.clone();
+        if self.scenario_template.enable_delays {
+            if let Some(prof) = &self.delay_profile {
+                for svc in &mut services {
+                    let entry_d = prof.sample_entry_delay(
+                        self.active_regime,
+                        svc.direction,
+                        svc.priority,
+                        &mut rng,
+                    );
+                    svc.origin_spawn_s += entry_d.round();
+                    for st in svc.stops.iter_mut().skip(1) {
+                        let extra = prof.sample_dwell_overrun(self.active_regime, &mut rng);
+                        st.dwell_s += extra.round();
+                    }
+                }
+            }
+        }
+
+        self.freight_scheduled = 0;
+        if self.scenario_template.enable_freight && freight_count > 0
+        {
+            let hwh_st = self
+                .base_world
+                .stations
+                .iter()
+                .find(|s| s.code == "HWH")
+                .cloned()
+                .unwrap_or_else(|| self.base_world.stations[0].clone());
+            let bwn_st = self
+                .base_world
+                .stations
+                .iter()
+                .find(|s| s.code == "BWN")
+                .cloned()
+                .unwrap_or_else(|| self.base_world.stations.last().unwrap().clone());
+            let chord_id = self.primary_chord_id().to_string();
+            let chord_len = self
+                .base_world
+                .corridor_lengths_m
+                .get(&chord_id)
+                .copied()
+                .unwrap_or(self.base_world.corridor_length_m);
+            let mut freight = generate_freight_services(
+                chord_len,
+                &[hwh_st, bwn_st],
+                freight_count,
+                &mut rng,
+            );
+            let is_mega = self
+                .base_world
+                .corridor_routes
+                .contains_key("kgp_adl_dkae_bwn_thruUp")
+                && self
+                    .base_world
+                    .corridor_routes
+                    .contains_key("kgp_adl_dkae_rha_thruUp");
+            let has_north = self
+                .base_world
+                .corridor_routes
+                .contains_key("bwn_bhw_sahibganjUp")
+                && self
+                    .base_world
+                    .corridor_routes
+                    .contains_key("bdc_kwae_az_bhwUp");
+            let has_chord = self
+                .base_world
+                .corridor_routes
+                .contains_key(&format!("{chord_id}Up"));
+
+            // For non-Howrah divisions (e.g., Sealdah, Kharagpur), auto-select up to 3 longest
+            // double-track trunk corridors (those whose Up route has no single-line sections).
+            let generic_trunks: Vec<String> = if !is_mega && !has_north && !has_chord {
+                let mut cands: Vec<(String, f64)> = self
+                    .base_world
+                    .corridor_lengths_m
+                    .iter()
+                    .filter(|(cid, _)| {
+                        if let Some(up_r) = self.base_world.corridor_routes.get(&format!("{cid}Up")) {
+                            let is_sl = up_r.iter().any(|&c| {
+                                self.base_world
+                                    .ei
+                                    .single_line_sections
+                                    .iter()
+                                    .any(|sl| sl.circuits.contains(&c))
+                            });
+                            !is_sl && up_r.len() >= 4
+                        } else {
+                            false
+                        }
+                    })
+                    .map(|(cid, &len)| (cid.clone(), len))
+                    .collect();
+                cands.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                cands.into_iter().take(3).map(|(cid, _)| cid).collect()
+            } else {
+                Vec::new()
+            };
+
+            let route_len_for = |corr: &str, dir: CorridorDirection| -> f64 {
+                if let Some(&l) = self.base_world.corridor_lengths_m.get(corr) {
+                    return l;
+                }
+                let d = match dir {
+                    CorridorDirection::Up => "Up",
+                    CorridorDirection::Down => "Down",
+                };
+                self.base_world
+                    .corridor_routes
+                    .get(&format!("{corr}{d}"))
+                    .map(|r| r.iter().map(|c| self.graph.lengths[c.index()]).sum())
+                    .unwrap_or(self.base_world.corridor_length_m)
+            };
+
+            for (fi, fsvc) in freight.iter_mut().enumerate() {
+                if is_mega {
+                    // 20% (= 40 of 200 rakes/day) cross-zone freight via ACCL (ADL-DKAE) & Vivekananda Setu
+                    let target_corr = match fi % 10 {
+                        0 => "kgp_adl_dkae_bwn_thru",
+                        1 => "kgp_adl_dkae_rha_thru",
+                        2 | 3 => chord_id.as_str(),
+                        4 => "bwn_bhw_sahibganj",
+                        5 => "bdc_kwae_az_bhw",
+                        6 => "sdah_rha_gede",
+                        7 | 8 => "hwh_kgp_rhe_main",
+                        _ => "kgp_bls_bhc_main",
+                    };
+                    fsvc.corridor = target_corr.to_string();
+                    fsvc.reroutable = target_corr == chord_id;
+                    let clen = route_len_for(target_corr, fsvc.direction);
+                    if let Some(last) = fsvc.stops.last_mut() {
+                        last.chainage_m = clen;
+                        let avg_v = if fsvc.consist_kind == crate::timetable::ConsistKind::Wag9hBoxn58 {
+                            60.0 / 3.6
+                        } else {
+                            70.0 / 3.6
+                        };
+                        let rt = (clen / avg_v).round();
+                        last.sch_arrival_s = fsvc.origin_spawn_s + rt;
+                        last.sch_departure_s = last.sch_arrival_s;
+                    }
+                } else if has_north {
+                    let target_corr = match fi % 3 {
+                        0 => chord_id.as_str(),
+                        1 => "bwn_bhw_sahibganj",
+                        _ => "bdc_kwae_az_bhw",
+                    };
+                    fsvc.corridor = target_corr.to_string();
+                    fsvc.reroutable = target_corr == chord_id;
+                    if let Some(&clen) = self.base_world.corridor_lengths_m.get(target_corr) {
+                        if let Some(last) = fsvc.stops.last_mut() {
+                            last.chainage_m = clen;
+                            let avg_v = if fsvc.consist_kind == crate::timetable::ConsistKind::Wag9hBoxn58 {
+                                60.0 / 3.6
+                            } else {
+                                70.0 / 3.6
+                            };
+                            let rt = (clen / avg_v).round();
+                            last.sch_arrival_s = fsvc.origin_spawn_s + rt;
+                            last.sch_departure_s = last.sch_arrival_s;
+                        }
+                    }
+                } else if has_chord {
+                    fsvc.corridor = chord_id.clone();
+                } else if !generic_trunks.is_empty() {
+                    let target_corr = &generic_trunks[fi % generic_trunks.len()];
+                    fsvc.corridor = target_corr.clone();
+                    fsvc.reroutable = false;
+                    if let Some(&clen) = self.base_world.corridor_lengths_m.get(target_corr) {
+                        if let Some(last) = fsvc.stops.last_mut() {
+                            last.chainage_m = clen;
+                            let avg_v = if fsvc.consist_kind == crate::timetable::ConsistKind::Wag9hBoxn58 {
+                                60.0 / 3.6
+                            } else {
+                                70.0 / 3.6
+                            };
+                            let rt = (clen / avg_v).round();
+                            last.sch_arrival_s = fsvc.origin_spawn_s + rt;
+                            last.sch_departure_s = last.sch_arrival_s;
+                        }
+                    }
+                }
+            }
+            self.freight_scheduled = freight.len();
+            services.extend(freight);
+        }
+        self.services = services;
+
+        let mut caution_orders = self.scenario_template.explicit_caution_orders.clone();
+        if self.scenario_template.enable_tsrs {
+            caution_orders.extend(generate_caution_orders(
+                &self.graph,
+                self.active_regime,
+                &mut rng,
+            ));
+        }
+        self.active_tsrs = vec![false; caution_orders.len()];
+        self.caution_orders = caution_orders;
+
+        self.disruptions = self.explicit_disruptions.clone();
+        if self.enable_disruptions {
+            if ep_preset == StressPreset::None {
+                self.disruptions.extend(generate_division_disruptions(
+                    &self.base_world.corridor_routes,
+                    &self.base_world.terminal_platforms,
+                    &mut rng,
+                ));
+            } else {
+                self.disruptions.extend(generate_stress_preset_disruptions(
+                    ep_preset,
+                    &self.base_world.corridor_routes,
+                    &self.base_world.terminal_platforms,
+                    &mut rng,
+                ));
+            }
+        }
+        self.blocked_circuits.clear();
+
+        self.clock = EventClock::new();
+        let mut order: Vec<usize> = (0..self.services.len()).collect();
+        order.sort_by(|&a, &b| {
+            self.services[a]
+                .origin_spawn_s
+                .total_cmp(&self.services[b].origin_spawn_s)
+                .then_with(|| self.services[a].train_no.cmp(&self.services[b].train_no))
+        });
+        for &idx in &order {
+            self.clock
+                .push(self.services[idx].origin_spawn_s, SimEventKind::TrainSpawn(idx));
+        }
+        for (i, co) in self.caution_orders.iter().enumerate() {
+            self.clock
+                .push(co.start_s, SimEventKind::CautionOrderStart(i));
+            self.clock.push(co.end_s, SimEventKind::CautionOrderEnd(i));
+        }
+        for d in &self.disruptions {
+            let (s, e) = match d {
+                DivisionDisruption::CorridorOutage { start_s, end_s, .. }
+                | DivisionDisruption::TerminalPlatformOutage { start_s, end_s, .. } => {
+                    (*start_s, *end_s)
+                }
+            };
+            self.clock.push(s, SimEventKind::DispatchDecision);
+            self.clock.push(e, SimEventKind::DispatchDecision);
+        }
+        if self.active_fog_cap_m_s.is_some() {
+            self.clock.push(0.0, SimEventKind::FogCapChange(true));
+            self.clock.push(28_800.0, SimEventKind::FogCapChange(false));
+            self.clock.push(75_600.0, SimEventKind::FogCapChange(true));
+        }
+
+        self.fog_active = self.active_fog_cap_m_s.is_some() && is_fog_window(0.0);
+        self.t = 0.0;
+        self.end_time = self.sim_cfg.horizon_s + self.sim_cfg.drain_s;
+        self.delayed_spawns.clear();
+        self.pending_coord_spawns.clear();
+        self.active.clear();
+        self.completed.clear();
+        self.handoffs.clear();
+        self.handoff_violations = 0;
+        self.seen_completed_ids.clear();
+        self.prev_occupied.clear();
+        self.pending_decision = None;
+        self.loop_overtakes = 0;
+        self.dynamic_reroutes = 0;
+        self.spads = 0;
+        self.collisions = 0;
+        self.decision_steps = 0;
+        self.coord_decisions = 0;
+        self.local_decisions = 0;
+        self.total_train_sim_s = 0.0;
+        self.episode_done = false;
+        let label = dispatcher_label.unwrap_or("Hierarchical-GNN+RL");
+        self.trace = if record_trace {
+            Some(TraceRecorder::new_with_services(
+                &self.base_world,
+                &self.services,
+                self.trace_interval_s,
+                format!("{label} ({:?}, seed={seed})", self.active_regime),
+            ))
+        } else {
+            None
+        };
+
+        self.refresh_mps_and_disruptions();
+        let _ = self.advance_until_decision();
+        self.build_observation()
+    }
+
+    #[inline]
+    pub fn is_action_legal(&self, action: usize) -> bool {
+        match self.pending_decision {
+            Some(PendingDecision::Coordinator { coord_mask, .. }) => {
+                action < N_COORD_ACTIONS && coord_mask[action]
+            }
+            Some(PendingDecision::LocalJunction { local_mask, .. }) => {
+                action < N_ACTIONS && local_mask[action]
+            }
+            None => false,
+        }
+    }
+
+    pub fn step(&mut self, action: usize) -> Result<DivisionStepOutcome, String> {
+        let Some(dec) = self.pending_decision else {
+            return Err("no pending decision (episode already terminated)".to_string());
+        };
+        if !self.is_action_legal(action) {
+            return Err(format!("illegal action {action} rejected by EI/Coordinator mask"));
+        }
+
+        self.decision_steps += 1;
+        let mut reward = 0.0_f64;
+
+        match dec {
+            PendingDecision::Coordinator { service_idx, .. } => {
+                self.coord_decisions += 1;
+                let orig = self.services[service_idx].corridor.clone();
+                let is_sdah_diamond =
+                    orig == "sdah_dkae_bwn_thru" || orig == "sdah_nh_bdc_bwn_thru";
+                let chosen = if is_sdah_diamond {
+                    if action == 0 {
+                        "sdah_dkae_bwn_thru".to_string()
+                    } else {
+                        "sdah_nh_bdc_bwn_thru".to_string()
+                    }
+                } else if action == 0 {
+                    self.primary_chord_id().to_string()
+                } else {
+                    self.primary_main_id().to_string()
+                };
+                if chosen != orig {
+                    self.dynamic_reroutes += 1;
+                    let svc_dir = self.services[service_idx].direction;
+                    let svc_prio = self.services[service_idx].priority;
+                    let rkey = self.route_key_for(&chosen, svc_dir, svc_prio);
+                    let new_len = self
+                        .base_world
+                        .corridor_lengths_m
+                        .get(&chosen)
+                        .copied()
+                        .or_else(|| {
+                            self.base_world.corridor_routes.get(&rkey).map(|r| {
+                                r.iter().map(|c| self.graph.lengths[c.index()]).sum()
+                            })
+                        })
+                        .unwrap_or(self.base_world.corridor_length_m);
+                    if let Some(last_stop) = self.services[service_idx].stops.last_mut() {
+                        last_stop.chainage_m = new_len;
+                    }
+                    self.services[service_idx].corridor = chosen.clone();
+                    if let Some(rec) = self.trace.as_mut() {
+                        rec.set_train_corridor(service_idx, &chosen);
+                    }
+                }
+                let mut occ = self.collect_occupied();
+                if !self.try_spawn_service(service_idx, &chosen, &mut occ) {
+                    self.delayed_spawns.push(service_idx);
+                }
+            }
+            PendingDecision::LocalJunction {
+                active_idx,
+                junction_idx,
+                local_mask,
+            } => {
+                self.local_decisions += 1;
+                let occ = self.collect_occupied();
+                let j = &self.junctions[junction_idx];
+
+                match action {
+                    0 => {
+                        self.ei
+                            .set_route(j.main_in_route, &mut self.graph, &occ)
+                            .map_err(|e| format!("EI rejected RouteMain: {e:?}"))?;
+                        self.active[active_idx].continuous_hold_s = 0.0;
+                    }
+                    1 => {
+                        let route_id = j.loop_in_route;
+                        self.ei
+                            .set_route(route_id, &mut self.graph, &occ)
+                            .map_err(|e| format!("EI rejected RouteLoop: {e:?}"))?;
+                        self.loop_overtakes += 1;
+                        self.active[active_idx].continuous_hold_s = 0.0;
+                        self.splice_route(active_idx, route_id);
+                        reward -= 0.05;
+                    }
+                    2 => {
+                        self.active[active_idx].hold_until_s = self.t + 60.0;
+                        self.active[active_idx].continuous_hold_s += 60.0;
+                        if local_mask[0] || local_mask[1] {
+                            reward -= 2.0;
+                        }
+                    }
+                    3 => {
+                        self.ei
+                            .set_route(j.loop_out_route, &mut self.graph, &occ)
+                            .map_err(|e| format!("EI rejected ReleaseLoop: {e:?}"))?;
+                        self.active[active_idx].continuous_hold_s = 0.0;
+                    }
+                    4 => {
+                        self.active[active_idx].hold_until_s = self.t + 60.0;
+                        self.active[active_idx].continuous_hold_s += 60.0;
+                        if self.active[active_idx].continuous_hold_s > 900.0 && local_mask[3] {
+                            reward -= 2.0;
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        self.pending_decision = None;
+        reward += self.advance_until_decision();
+
+        let obs = self.build_observation();
+        let terminated = self.episode_done;
+        let terminal_info = if terminated {
+            Some(self.build_summary())
+        } else {
+            None
+        };
+        let min_rew = if terminated { -500.0 } else { -25.0 };
+
+        Ok(DivisionStepOutcome {
+            obs,
+            reward: (reward as f32).clamp(min_rew, 25.0),
+            terminated,
+            truncated: false,
+            terminal_info,
+        })
+    }
+
+    pub fn export_trace(&mut self, out_path: &str) -> Result<(), String> {
+        let Some(rec) = self.trace.take() else {
+            return Err("trace recording was not enabled for this episode".to_string());
+        };
+        let summary = self.build_summary();
+        let metrics = crate::engine::SimMetrics {
+            trains_scheduled: summary.trains_scheduled,
+            trains_spawned: summary.trains_scheduled,
+            trains_completed: summary.trains_completed,
+            passenger_completed: summary
+                .trains_completed
+                .saturating_sub(summary.freight_completed),
+            freight_scheduled: summary.freight_scheduled,
+            freight_completed: summary.freight_completed,
+            completion_rate: summary.completion_rate,
+            loop_overtakes: summary.loop_overtakes,
+            spad_count: summary.spads,
+            collision_count: summary.collisions,
+            double_occupancy_count: summary.collisions,
+            illegal_switch_throws: 0,
+            runtime_ratio_p10: 1.0,
+            runtime_ratio_p50: 1.0,
+            runtime_ratio_p90: 1.0,
+            arrival_delay_p50_s: summary.express_p50_delay_s,
+            arrival_delay_p90_s: summary.express_p90_delay_s,
+            arrival_delay_max_s: summary.express_p90_delay_s,
+            total_delay_s: summary.priority_weighted_delay_s,
+            freight_delay_p50_s: summary.freight_p50_delay_s,
+            sim_wall_ms: 0,
+            train_hours_per_sec: 0.0,
+            completed_records: Vec::new(),
+        };
+        let trace = rec.finish(&metrics, self.end_time);
+        trace.to_json_file(out_path)
+    }
+
+    fn route_key_for(&self, corridor: &str, dir: CorridorDirection, priority: TrainPriority) -> String {
+        let d = match dir {
+            CorridorDirection::Up => "Up",
+            CorridorDirection::Down => "Down",
+        };
+        if priority == TrainPriority::SuburbanEmu {
+            let slow_key = format!("{corridor}_slow{d}");
+            if self.base_world.corridor_routes.contains_key(&slow_key) {
+                return slow_key;
+            }
+        }
+        format!("{corridor}{d}")
+    }
+
+    fn receiving_station_has_free_berth(
+        &self,
+        active_idx: usize,
+        rid: RouteId,
+        occupied: &HashSet<CircuitId>,
+    ) -> bool {
+        let rdef = &self.ei.routes[rid.index()];
+        let Some((sl_id, _sl_dir)) = rdef.single_line_section else {
+            return true;
+        };
+        // Absolute Block single-line token: only 1 train in a SingleLineSection at a time.
+        let sl = &self.ei.single_line_sections[sl_id.index()];
+        if sl.circuits.iter().any(|c| occupied.contains(c)) {
+            return false;
+        }
+        let Some(exit_sig) = rdef.exit_signal else {
+            return true;
+        };
+        let Some(&recv_j_idx) = self.home_sig_to_junction.get(&exit_sig) else {
+            return true;
+        };
+        let recv_j = &self.junctions[recv_j_idx];
+        let main_r = &self.ei.routes[recv_j.main_in_route.index()];
+        let main_occ = main_r.path_circuits.iter().any(|&c| {
+            self.graph.kinds[c.index()] == TrackKind::Main && occupied.contains(&c)
+        });
+        let loop_occ = recv_j.loop_circuits.iter().any(|c| occupied.contains(c));
+        if main_occ && loop_occ {
+            return false;
+        }
+        // Classic 2-berth crossing invariant: never send a second same-direction train
+        // into a crossing station that already holds a train of the same direction,
+        // guaranteeing the 2nd berth stays reserved for an opposing crossing train.
+        let my_act = &self.active[active_idx];
+        let my_dir = self.services[my_act.service_idx].direction;
+        let same_dir_at_recv = self.active.iter().enumerate().any(|(oi, other)| {
+            if oi == active_idx
+                || other.assigned_corridor != my_act.assigned_corridor
+                || self.services[other.service_idx].direction != my_dir
+            {
+                return false;
+            }
+            other.train.occupied_circuits().iter().any(|c| {
+                recv_j.loop_circuits.contains(c)
+                    || (self.graph.kinds[c.index()] == TrackKind::Main
+                        && main_r.path_circuits.contains(c))
+            })
+        });
+        !same_dir_at_recv
+    }
+
+    fn can_spawn_on_corridor(
+        &self,
+        svc_idx: usize,
+        corridor: &str,
+        occupied: &HashSet<CircuitId>,
+    ) -> bool {
+        let svc = &self.services[svc_idx];
+        let key = self.route_key_for(corridor, svc.direction, svc.priority);
+        let Some(base_route) = self.base_world.corridor_routes.get(&key) else {
+            return false;
+        };
+        if base_route.is_empty() {
+            return false;
+        }
+        let is_single_line =
+            self.graph.directions[base_route[0].index()] == Direction::Bidirectional;
+        if is_single_line {
+            let n_sl_blocks = self
+                .ei
+                .single_line_sections
+                .iter()
+                .filter(|sl| sl.circuits.first().is_some_and(|c| base_route.contains(c)))
+                .count();
+            let max_same_dir = (n_sl_blocks / 2).clamp(1, 4);
+            let same_dir_sl = self
+                .active
+                .iter()
+                .filter(|a| {
+                    a.assigned_corridor == corridor
+                        && self.services[a.service_idx].direction == svc.direction
+                })
+                .count();
+            if same_dir_sl >= max_same_dir {
+                return false;
+            }
+            let route_len_sl: f64 = base_route
+                .iter()
+                .map(|c| self.graph.lengths[c.index()])
+                .sum();
+            let opp_near_throat = self.active.iter().any(|a| {
+                a.assigned_corridor == corridor
+                    && self.services[a.service_idx].direction != svc.direction
+                    && a.train.head_s() > route_len_sl - 9_000.0
+            });
+            if opp_near_throat {
+                return false;
+            }
+            if svc.stops[0].chainage_m > 1_200.0 {
+                let sp = svc.stops[0].chainage_m;
+                let near_mid_spawn = self.active.iter().any(|a| {
+                    if a.assigned_corridor != corridor {
+                        return false;
+                    }
+                    let other_pos = if self.services[a.service_idx].direction == svc.direction {
+                        a.train.head_s()
+                    } else {
+                        route_len_sl - a.train.head_s()
+                    };
+                    (other_pos - sp).abs() < 9_000.0
+                });
+                if near_mid_spawn {
+                    return false;
+                }
+            }
+        }
+        if !is_single_line {
+            let term_sec = match svc.direction {
+                CorridorDirection::Up => SectionId::HwhTerminal,
+                CorridorDirection::Down => SectionId::BwnTerminal,
+            };
+            let cap = match term_sec {
+                SectionId::HwhTerminal => self.hwh_platform_cap,
+                SectionId::BwnTerminal => self.bwn_platform_cap,
+                _ => 99,
+            };
+            let in_term = self
+                .active
+                .iter()
+                .filter(|a| a.last_section == term_sec)
+                .count();
+            if in_term >= cap {
+                return false;
+            }
+        }
+
+        let consist = svc.consist_kind.to_consist();
+        let spawn_s = svc.stops[0].chainage_m.max(consist.length_m + 10.0);
+        let route_len: f64 = base_route
+            .iter()
+            .map(|c| self.graph.lengths[c.index()])
+            .sum();
+        let spawn_s = spawn_s.min(route_len - 100.0);
+        let is_single_line =
+            self.graph.directions[base_route[0].index()] == Direction::Bidirectional;
+        let tdir = if is_single_line && svc.direction == CorridorDirection::Down {
+            TraversalDir::Backward
+        } else {
+            TraversalDir::Forward
+        };
+        let Ok(candidate) = MultiBlockTrain::new_with_dir(
+            base_route.clone(),
+            &self.graph,
+            consist.length_m,
+            spawn_s,
+            0.0,
+            tdir,
+        ) else {
+            return false;
+        };
+        candidate.occupied_circuits().iter().all(|c| {
+            if occupied.contains(c) || self.blocked_circuits.contains(c) {
+                return false;
+            }
+            !self.ei.active_routes.values().any(|ar| {
+                let rdef = &self.ei.routes[ar.route_id.index()];
+                rdef.path_circuits[ar.released_up_to..].contains(c)
+                    || (!ar.overlap_released
+                        && (rdef.signal_overlap_circuits.contains(c)
+                            || rdef.block_overlap_circuits.contains(c)))
+            })
+        })
+    }
+
+    fn try_spawn_service(
+        &mut self,
+        svc_idx: usize,
+        corridor: &str,
+        occupied: &mut HashSet<CircuitId>,
+    ) -> bool {
+        if !self.can_spawn_on_corridor(svc_idx, corridor, occupied) {
+            return false;
+        }
+        let svc = &self.services[svc_idx];
+        let key = self.route_key_for(corridor, svc.direction, svc.priority);
+        let base_route = self.base_world.corridor_routes[&key].clone();
+        let consist = svc.consist_kind.to_consist();
+        let spawn_s = svc.stops[0].chainage_m.max(consist.length_m + 10.0);
+        let route_len: f64 = base_route
+            .iter()
+            .map(|c| self.graph.lengths[c.index()])
+            .sum();
+        let spawn_s = spawn_s.min(route_len - 100.0);
+        let is_single_line =
+            self.graph.directions[base_route[0].index()] == Direction::Bidirectional;
+        let tdir = if is_single_line && svc.direction == CorridorDirection::Down {
+            TraversalDir::Backward
+        } else {
+            TraversalDir::Forward
+        };
+        let mut candidate = match MultiBlockTrain::new_with_dir(
+            base_route.clone(),
+            &self.graph,
+            consist.length_m,
+            spawn_s,
+            0.0,
+            tdir,
+        ) {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+
+        let (mut stop_signals, mut speed_restrictions) = index_route_features(
+            &candidate,
+            &self.graph,
+            &self.ei,
+            &self.signal_routes,
+            &self.circuit_stop_signals,
+        );
+        // Avoid spawning a train's nose directly on top of a stop signal's circuit boundary
+        // (e.g., head_s == 750.0m where the signal is at 750.0m on TC 3), which would make the
+        // train occupy its own route's entry circuit and block route-setting forever.
+        if stop_signals
+            .iter()
+            .any(|&(_, s)| (s - spawn_s).abs() < 15.0)
+        {
+            let nudged_s = (spawn_s - 20.0).max(consist.length_m + 5.0);
+            if (nudged_s - spawn_s).abs() > 1.0 {
+                if let Ok(nudged) = MultiBlockTrain::new_with_dir(
+                    base_route,
+                    &self.graph,
+                    consist.length_m,
+                    nudged_s,
+                    0.0,
+                    tdir,
+                ) {
+                    if nudged
+                        .occupied_circuits()
+                        .iter()
+                        .all(|c| !occupied.contains(c))
+                    {
+                        candidate = nudged;
+                        let (ss, sr) = index_route_features(
+                            &candidate,
+                            &self.graph,
+                            &self.ei,
+                            &self.signal_routes,
+                            &self.circuit_stop_signals,
+                        );
+                        stop_signals = ss;
+                        speed_restrictions = sr;
+                    }
+                }
+            }
+        }
+        let next_signal_idx = stop_signals.partition_point(|&(_, s)| s <= candidate.head_s() + 1e-6);
+        let next_sig_s = stop_signals
+            .get(next_signal_idx)
+            .map_or(candidate.route_length(), |&(_, s)| s);
+
+        let spawn_first_tc = candidate.occupied_circuits()[0];
+        let same_corr_conflict = self.active.iter().any(|a| {
+            let other_svc = &self.services[a.service_idx];
+            if a.assigned_corridor == corridor && other_svc.direction == svc.direction {
+                if self.route_key_for(&a.assigned_corridor, other_svc.direction, other_svc.priority)
+                    != key
+                {
+                    return false;
+                }
+                let rear_margin = if candidate.tail_s() > 500.0 {
+                    3_000.0
+                } else {
+                    50.0
+                };
+                return a.train.tail_s() < next_sig_s + 50.0
+                    && a.train.head_s() > candidate.tail_s() - rear_margin;
+            }
+            // Cross-corridor through-route safety: prevent spawning onto a shared physical
+            // circuit if another train is already approaching that circuit within 5.5 km
+            // (covering the maximum 2-segment automatic block length of ~4.4 km).
+            if let Some(pos_idx) = a.train.route().iter().position(|&c| c == spawn_first_tc) {
+                let mut tc_s = 0.0;
+                for &c in &a.train.route()[..pos_idx] {
+                    tc_s += self.graph.lengths[c.index()];
+                }
+                if a.train.head_s() > tc_s - 5_500.0 && a.train.tail_s() < tc_s + 5_500.0 {
+                    return true;
+                }
+            }
+            false
+        });
+        if same_corr_conflict {
+            return false;
+        }
+
+        for &c in candidate.occupied_circuits() {
+            occupied.insert(c);
+        }
+        let first_depart = self.t.max(svc.stops[0].sch_departure_s);
+        let dwell = if first_depart > self.t {
+            self.clock
+                .push(first_depart, SimEventKind::DwellComplete(svc_idx));
+            DwellState::Dwelling {
+                depart_at_s: first_depart,
+            }
+        } else {
+            DwellState::Running
+        };
+        let init_delay = (self.t - svc.stops[0].sch_departure_s).max(0.0);
+        let head_sec = self.circuit_section(candidate.head_circuit());
+
+        if let Some(rec) = self.trace.as_mut() {
+            rec.record_stringline_event(
+                self.t,
+                svc_idx,
+                svc.direction,
+                candidate.head_s(),
+                0.0,
+                init_delay,
+            );
+        }
+        let expected_length_m = candidate.length();
+        self.active.push(DivActiveTrain {
+            service_idx: svc_idx,
+            assigned_corridor: corridor.to_string(),
+            train: candidate,
+            consist,
+            stop_signals,
+            speed_restrictions,
+            next_signal_idx,
+            next_stop_idx: 1,
+            dwell,
+            last_eoa_dir_s: spawn_s,
+            last_kavach_braking: false,
+            last_delay_s: init_delay,
+            prev_reward_delay_s: init_delay,
+            hold_until_s: 0.0,
+            continuous_hold_s: 0.0,
+            last_section: head_sec,
+            expected_length_m,
+        });
+        true
+    }
+
+    #[inline]
+    fn circuit_section(&self, cid: CircuitId) -> SectionId {
+        self.base_world
+            .circuit_sections
+            .get(cid.index())
+            .copied()
+            .unwrap_or(SectionId::ChordLine)
+    }
+
+    fn advance_until_decision(&mut self) -> f64 {
+        let mut reward_acc = 0.0_f64;
+        let mut last_check_t = -1e9_f64;
+        let mut first_iter = true;
+
+        while self.t <= self.end_time {
+            if self.active.is_empty()
+                && self.delayed_spawns.is_empty()
+                && self.pending_coord_spawns.is_empty()
+            {
+                match self.clock.next_time() {
+                    Some(next_t) if next_t <= self.end_time => {
+                        self.t = self.t.max(next_t);
+                    }
+                    _ => {
+                        self.episode_done = true;
+                        return reward_acc;
+                    }
+                }
+            }
+
+            let mut mps_dirty = false;
+            let mut event_fired = first_iter;
+            first_iter = false;
+            for ev in self.clock.pop_due(self.t) {
+                event_fired = true;
+                match ev.kind {
+                    SimEventKind::TrainSpawn(svc_idx) => {
+                        if self.services[svc_idx].reroutable {
+                            self.pending_coord_spawns.push_back(svc_idx);
+                        } else {
+                            self.delayed_spawns.push(svc_idx);
+                        }
+                    }
+                    SimEventKind::CautionOrderStart(i) => {
+                        self.active_tsrs[i] = true;
+                        mps_dirty = true;
+                    }
+                    SimEventKind::CautionOrderEnd(i) => {
+                        self.active_tsrs[i] = false;
+                        mps_dirty = true;
+                    }
+                    SimEventKind::FogCapChange(on) => {
+                        self.fog_active = on;
+                        mps_dirty = true;
+                    }
+                    SimEventKind::DispatchDecision => {
+                        mps_dirty = true;
+                    }
+                    SimEventKind::DwellComplete(_) => {}
+                }
+            }
+            if mps_dirty {
+                self.refresh_mps_and_disruptions();
+            }
+
+            let mut occupied = self.collect_occupied();
+
+            let n_coord = self.pending_coord_spawns.len();
+            let chord_id = self.primary_chord_id().to_string();
+            let main_id = self.primary_main_id().to_string();
+            for _ in 0..n_coord {
+                if let Some(svc_idx) = self.pending_coord_spawns.pop_front() {
+                    let corr = self.services[svc_idx].corridor.clone();
+                    let (opt0, opt1) = if corr == "sdah_dkae_bwn_thru"
+                        || corr == "sdah_nh_bdc_bwn_thru"
+                    {
+                        ("sdah_dkae_bwn_thru", "sdah_nh_bdc_bwn_thru")
+                    } else if corr == chord_id || corr == main_id {
+                        (chord_id.as_str(), main_id.as_str())
+                    } else {
+                        self.delayed_spawns.push(svc_idx);
+                        continue;
+                    };
+                    let can_0 = self.can_spawn_on_corridor(svc_idx, opt0, &occupied);
+                    let can_1 = self.can_spawn_on_corridor(svc_idx, opt1, &occupied);
+                    if can_0 || can_1 {
+                        self.pending_decision = Some(PendingDecision::Coordinator {
+                            service_idx: svc_idx,
+                            coord_mask: [can_0, can_1],
+                        });
+                        return reward_acc;
+                    } else {
+                        self.pending_coord_spawns.push_back(svc_idx);
+                    }
+                }
+            }
+
+            let occ_changed = occupied != self.prev_occupied;
+            let periodic_due = (self.t - last_check_t) >= 4.0 - 1e-9;
+
+            // Spawn non-reroutable trains on their scheduled corridor (only retry when state changed)
+            let mut spawned_any = false;
+            if !self.delayed_spawns.is_empty() && (occ_changed || event_fired || periodic_due) {
+                let mut still_waiting = Vec::new();
+                let waiting = std::mem::take(&mut self.delayed_spawns);
+                for svc_idx in waiting {
+                    let corr = self.services[svc_idx].corridor.clone();
+                    if self.try_spawn_service(svc_idx, &corr, &mut occupied) {
+                        spawned_any = true;
+                    } else {
+                        still_waiting.push(svc_idx);
+                    }
+                }
+                self.delayed_spawns = still_waiting;
+            }
+
+            if self.active.is_empty()
+                && self.delayed_spawns.is_empty()
+                && self.pending_coord_spawns.is_empty()
+                && self.clock.is_empty()
+            {
+                self.episode_done = true;
+                return reward_acc;
+            }
+
+            // Event-driven EI update & Level 2 local junction check (zero MultiBlockTrain clones!)
+            if occ_changed || spawned_any || event_fired || periodic_due {
+                let train_refs: Vec<&MultiBlockTrain> =
+                    self.active.iter().map(|a| &a.train).collect();
+                self.ei.update_train_progress_refs(&occupied, &train_refs);
+                last_check_t = self.t;
+
+                let dec_opt = self.auto_advance_and_find_decision(&occupied);
+                self.prev_occupied = occupied;
+                if let Some(dec) = dec_opt {
+                    self.pending_decision = Some(dec);
+                    return reward_acc;
+                }
+            }
+
+            let need_fine = self.active.iter().any(|a| {
+                a.last_kavach_braking
+                    || a.train
+                        .occupied_circuits()
+                        .iter()
+                        .any(|c| self.graph.kinds[c.index()] == TrackKind::SwitchZone)
+            });
+            let mut dt = if need_fine {
+                self.sim_cfg.fine_dt_s
+            } else {
+                self.sim_cfg.dt_s
+            };
+            if let Some(next_ev) = self.clock.next_time() {
+                let gap = next_ev - self.t;
+                if gap > 1e-6 && gap < dt {
+                    dt = gap;
+                }
+            }
+
+            for &svc_idx in self
+                .delayed_spawns
+                .iter()
+                .chain(self.pending_coord_spawns.iter())
+            {
+                let w = priority_weight(self.services[svc_idx].priority);
+                reward_acc -= 0.002 * w * dt;
+            }
+
+            let mut finished_indices = Vec::new();
+            for idx in 0..self.active.len() {
+                self.total_train_sim_s += dt;
+                let act = &mut self.active[idx];
+                let svc = &self.services[act.service_idx];
+
+                while act.next_signal_idx < act.stop_signals.len()
+                    && act.stop_signals[act.next_signal_idx].1 < act.train.head_s() - 1e-6
+                {
+                    act.next_signal_idx += 1;
+                }
+
+                if let DwellState::Dwelling { depart_at_s } = act.dwell {
+                    if self.t >= depart_at_s - 1e-6 {
+                        if act.next_stop_idx >= svc.stops.len() {
+                            finished_indices.push(idx);
+                            continue;
+                        }
+                        act.dwell = DwellState::Running;
+                    } else {
+                        act.train.set_speed(0.0);
+                        act.last_kavach_braking = false;
+                        continue;
+                    }
+                }
+
+                let target_stop = &svc.stops[act.next_stop_idx];
+                let stop_s = target_stop.chainage_m.min(act.train.route_length());
+                let prev_head = act.train.head_s();
+
+                let mut red_eoa_raw = act.train.route_length();
+                let mut nearest_red = None;
+                for &(sid, sig_s) in &act.stop_signals[act.next_signal_idx..] {
+                    if sig_s >= prev_head - 1e-6 && self.ei.aspect(sid) == Aspect::Red {
+                        red_eoa_raw = sig_s;
+                        nearest_red = Some((sid, sig_s));
+                        break;
+                    }
+                }
+
+                let signal_eoa_s = (red_eoa_raw - self.sim_cfg.kavach.safety_buffer_m).max(0.0);
+                let effective_eoa_s = signal_eoa_s.min(stop_s);
+                let worst_grade = act.train.worst_grade_ahead(&self.graph, prev_head + 2_000.0);
+                let sr_start = act.train.head_circuit_idx().min(act.speed_restrictions.len());
+
+                let sup = supervise_control(
+                    &act.train,
+                    &act.consist,
+                    TrainControl::Throttle(1.0),
+                    effective_eoa_s,
+                    worst_grade,
+                    &act.speed_restrictions[sr_start..],
+                    KavachConfig::default(),
+                );
+
+                let _ = step_train(&mut act.train, &act.consist, &self.graph, sup.control, dt);
+                act.last_eoa_dir_s = signal_eoa_s;
+                act.last_kavach_braking = sup.override_active;
+
+                // Section boundary conservation auditing
+                let cur_sec = self
+                    .base_world
+                    .circuit_sections
+                    .get(act.train.head_circuit().index())
+                    .copied()
+                    .unwrap_or(SectionId::ChordLine);
+                if cur_sec != act.last_section {
+                    let len_err = (act.train.length() - act.expected_length_m).abs();
+                    if len_err > 1e-3 || !act.train.speed().is_finite() || act.train.speed() < 0.0 {
+                        self.handoff_violations += 1;
+                    }
+                    self.handoffs.push(SectionHandoff {
+                        train_id: act.service_idx,
+                        from_section: act.last_section,
+                        to_section: cur_sec,
+                        t_s: self.t,
+                        speed_m_s: act.train.speed(),
+                        length_m: act.train.length(),
+                        delay_s: act.last_delay_s,
+                    });
+                    act.last_section = cur_sec;
+                }
+
+                let prev_st = &svc.stops[act.next_stop_idx - 1];
+                let seg_span = (stop_s - prev_st.chainage_m).max(1.0);
+                let frac = ((act.train.head_s() - prev_st.chainage_m) / seg_span).clamp(0.0, 1.0);
+                let expected_t = prev_st.sch_departure_s
+                    + frac * (target_stop.sch_arrival_s - prev_st.sch_departure_s);
+                act.last_delay_s = self.t - expected_t;
+
+                let cur_pos_d = act.last_delay_s.max(0.0);
+                let prev_pos_d = act.prev_reward_delay_s.max(0.0);
+                let delta_pos_d = cur_pos_d - prev_pos_d;
+                if delta_pos_d.abs() > 1e-6 {
+                    reward_acc -= 0.002 * priority_weight(svc.priority) * delta_pos_d;
+                }
+                act.prev_reward_delay_s = act.last_delay_s;
+
+                if let Some((sid, sig_s)) = nearest_red {
+                    self.spads += count_spads_in_step(prev_head, act.train.head_s(), &[(sid, sig_s)]);
+                }
+
+                let at_stop = act.train.head_s() >= stop_s - 60.0 && act.train.speed() <= 0.15;
+                let past_end = act.train.head_s() >= act.train.route_length() - 60.0
+                    && act.train.speed() <= 0.15;
+                if at_stop || past_end {
+                    act.train.set_speed(0.0);
+                    act.last_kavach_braking = false;
+                    let arr_delay = self.t - target_stop.sch_arrival_s;
+                    act.last_delay_s = arr_delay;
+                    if let Some(rec) = self.trace.as_mut() {
+                        rec.record_stringline_event(
+                            self.t,
+                            act.service_idx,
+                            svc.direction,
+                            act.train.head_s(),
+                            0.0,
+                            arr_delay,
+                        );
+                    }
+
+                    if act.next_stop_idx + 1 >= svc.stops.len() {
+                        let w = priority_weight(svc.priority);
+                        let final_pos_d = arr_delay.max(0.0);
+                        let prev_pos_d = act.prev_reward_delay_s.max(0.0);
+                        reward_acc -= 0.002 * w * (final_pos_d - prev_pos_d);
+                        act.prev_reward_delay_s = arr_delay;
+                        reward_acc += w * 0.25;
+                        if !self.seen_completed_ids.insert(act.service_idx) {
+                            self.handoff_violations += 1;
+                        }
+                        self.completed.push(CompletedRec {
+                            priority: svc.priority,
+                            source: svc.source.clone(),
+                            final_delay_s: arr_delay,
+                        });
+                        act.next_stop_idx += 1;
+                        let despawn_at = self.t + target_stop.dwell_s.min(30.0);
+                        self.clock
+                            .push(despawn_at, SimEventKind::DwellComplete(act.service_idx));
+                        act.dwell = DwellState::Dwelling {
+                            depart_at_s: despawn_at,
+                        };
+                    } else {
+                        let depart_at =
+                            (self.t + target_stop.dwell_s).max(target_stop.sch_departure_s);
+                        act.next_stop_idx += 1;
+                        self.clock
+                            .push(depart_at, SimEventKind::DwellComplete(act.service_idx));
+                        act.dwell = DwellState::Dwelling {
+                            depart_at_s: depart_at,
+                        };
+                    }
+                }
+            }
+
+            for &idx in finished_indices.iter().rev() {
+                self.active.swap_remove(idx);
+            }
+
+            if self.trace.is_some() {
+                let occ_now = self.collect_occupied();
+                let samples: Vec<FrameTrainSample> = self
+                    .active
+                    .iter()
+                    .map(|a| {
+                        let svc = &self.services[a.service_idx];
+                        let on_loop = a
+                            .train
+                            .occupied_circuits()
+                            .iter()
+                            .any(|c| self.graph.kinds[c.index()] == TrackKind::Loop);
+                        FrameTrainSample {
+                            service_idx: a.service_idx,
+                            direction: svc.direction,
+                            head_dir_s: a.train.head_s(),
+                            tail_dir_s: a.train.tail_s(),
+                            speed_m_s: a.train.speed(),
+                            delay_s: a.last_delay_s,
+                            eoa_dir_s: a.last_eoa_dir_s,
+                            kavach_braking: a.last_kavach_braking,
+                            dwelling: matches!(a.dwell, DwellState::Dwelling { .. }),
+                            on_loop,
+                        }
+                    })
+                    .collect();
+                if let Some(rec) = self.trace.as_mut() {
+                    rec.maybe_record_step(self.t, &self.graph, &self.ei, &occ_now, &samples);
+                }
+            }
+
+            // Zero-allocation indexed double-occupancy check
+            self.stamp_counter = self.stamp_counter.wrapping_add(1);
+            if self.stamp_counter == 0 {
+                self.occ_stamp.fill(0);
+                self.stamp_counter = 1;
+            }
+            let stamp = self.stamp_counter;
+            for a in &self.active {
+                for &cid in a.train.occupied_circuits() {
+                    let slot = &mut self.occ_stamp[cid.index()];
+                    if *slot == stamp {
+                        self.collisions += 1;
+                    } else {
+                        *slot = stamp;
+                    }
+                }
+            }
+
+            self.t += dt;
+        }
+
+        self.episode_done = true;
+        for a in &self.active {
+            let w = priority_weight(self.services[a.service_idx].priority);
+            reward_acc -= 0.002 * w * 3_600.0;
+        }
+        for &svc_idx in self
+            .delayed_spawns
+            .iter()
+            .chain(self.pending_coord_spawns.iter())
+        {
+            let w = priority_weight(self.services[svc_idx].priority);
+            reward_acc -= 0.002 * w * 3_600.0;
+        }
+        reward_acc
+    }
+
+    fn route_hits_outage(&self, rid: RouteId) -> bool {
+        if self.blocked_circuits.is_empty() {
+            return false;
+        }
+        self.ei.routes[rid.index()]
+            .path_circuits
+            .iter()
+            .any(|c| self.blocked_circuits.contains(c))
+    }
+
+    fn auto_advance_and_find_decision(
+        &mut self,
+        occupied: &HashSet<CircuitId>,
+    ) -> Option<PendingDecision> {
+        if self.active.is_empty() {
+            return None;
+        }
+
+        let mut order: Vec<usize> = (0..self.active.len()).collect();
+        order.sort_by(|&a, &b| {
+            self.active[b]
+                .train
+                .head_s()
+                .total_cmp(&self.active[a].train.head_s())
+                .then_with(|| a.cmp(&b))
+        });
+
+        for &idx in &order {
+            let head_s = self.active[idx].train.head_s();
+            let dir = self.services[self.active[idx].service_idx].direction;
+            let corr = self.active[idx].assigned_corridor.as_str();
+            let next_sig_idx = self.active[idx].next_signal_idx;
+            let sigs_len = self.active[idx].stop_signals.len();
+            if next_sig_idx >= sigs_len {
+                continue;
+            }
+
+            let final_stop_s = self.services[self.active[idx].service_idx]
+                .stops
+                .last()
+                .map_or(f64::INFINITY, |st| st.chainage_m);
+            let end_sig = (next_sig_idx + 3).min(sigs_len);
+            for k in next_sig_idx..end_sig {
+                let (sig_id, sig_s) = self.active[idx].stop_signals[k];
+                if sig_s < head_s - 1.0 {
+                    continue;
+                }
+                if sig_s > final_stop_s + 20.0 {
+                    break;
+                }
+                let focal_on_loop = self.graph.kinds[self.active[idx].train.head_circuit().index()]
+                    == TrackKind::Loop;
+                let blocked_by_front = self.active.iter().enumerate().any(|(oi, o)| {
+                    if oi == idx
+                        || o.assigned_corridor != corr
+                        || self.services[o.service_idx].direction != dir
+                    {
+                        return false;
+                    }
+                    let o_on_loop =
+                        self.graph.kinds[o.train.head_circuit().index()] == TrackKind::Loop;
+                    if o_on_loop != focal_on_loop {
+                        return false;
+                    }
+                    o.train.head_s() > head_s && o.train.head_s() <= sig_s + 50.0
+                });
+                if blocked_by_front {
+                    break;
+                }
+
+                if let Some(&j_idx) = self.home_sig_to_junction.get(&sig_id) {
+                    if k == next_sig_idx && (sig_s - head_s) <= 2_500.0 {
+                        let j = &self.junctions[j_idx];
+                        let already_cleared = self
+                            .ei
+                            .active_routes
+                            .get(&j.main_in_route)
+                            .is_some_and(|ar| !ar.signal_passed)
+                            || self
+                                .ei
+                                .active_routes
+                                .get(&j.loop_in_route)
+                                .is_some_and(|ar| !ar.signal_passed);
+                        if !already_cleared && self.active[idx].hold_until_s <= self.t + 1e-6 {
+                            let can_main = !self.route_hits_outage(j.main_in_route)
+                                && self
+                                    .ei
+                                    .can_set_route(j.main_in_route, &self.graph, occupied)
+                                    .is_ok();
+                            let can_loop = !self.route_hits_outage(j.loop_in_route)
+                                && self
+                                    .ei
+                                    .can_set_route(j.loop_in_route, &self.graph, occupied)
+                                    .is_ok();
+                            if can_main || can_loop {
+                                return Some(PendingDecision::LocalJunction {
+                                    active_idx: idx,
+                                    junction_idx: j_idx,
+                                    local_mask: [can_main, can_loop, false, false, false],
+                                });
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                if let Some(&j_idx) = self.loop_sig_to_junction.get(&sig_id) {
+                    if k == next_sig_idx && self.active[idx].train.speed() <= 0.5 {
+                        let j = &self.junctions[j_idx];
+                        let already_cleared = self
+                            .ei
+                            .active_routes
+                            .get(&j.loop_out_route)
+                            .is_some_and(|ar| !ar.signal_passed);
+                        if !already_cleared && self.active[idx].hold_until_s <= self.t + 1e-6 {
+                            let can_rel = !self.route_hits_outage(j.loop_out_route)
+                                && self.receiving_station_has_free_berth(
+                                    idx,
+                                    j.loop_out_route,
+                                    occupied,
+                                )
+                                && self
+                                    .ei
+                                    .can_set_route(j.loop_out_route, &self.graph, occupied)
+                                    .is_ok();
+                            if can_rel {
+                                let can_hold =
+                                    !j.is_single_line && self.active[idx].continuous_hold_s < 900.0;
+                                return Some(PendingDecision::LocalJunction {
+                                    active_idx: idx,
+                                    junction_idx: j_idx,
+                                    local_mask: [false, false, false, true, can_hold],
+                                });
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                // Auto-clear non-choice straight/single-line signals via direct O(1) route check
+                if let Some(cands) = self.signal_routes.get(&sig_id) {
+                    let already_cleared = cands.iter().any(|&(rid, _, _)| {
+                        self.ei
+                            .active_routes
+                            .get(&rid)
+                            .is_some_and(|ar| !ar.signal_passed)
+                    });
+                    if !already_cleared {
+                        if let Some(&(rid, _, _)) = cands.first() {
+                            if !self.route_hits_outage(rid)
+                                && self.receiving_station_has_free_berth(idx, rid, occupied)
+                                && self.ei.can_set_route(rid, &self.graph, occupied).is_ok()
+                            {
+                                let _ = self.ei.set_route(rid, &mut self.graph, occupied);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn build_coord_feats(&self, service_idx: usize) -> [f32; F_COORD] {
+        let svc = &self.services[service_idx];
+        let dir = svc.direction;
+        let mut feats = [0.0_f32; F_COORD];
+
+        let chord_id = self.primary_chord_id().to_string();
+        let main_id = self.primary_main_id().to_string();
+        for (c_idx, corr) in [chord_id.as_str(), main_id.as_str()].iter().enumerate() {
+            let base = c_idx * 8;
+            let mut active_cnt = 0.0_f32;
+            let mut slow_cnt = 0.0_f32;
+            let mut spd_sum = 0.0_f32;
+            let mut merge_q = 0.0_f32;
+
+            for a in &self.active {
+                if a.assigned_corridor == *corr {
+                    let osvc = &self.services[a.service_idx];
+                    if osvc.direction == dir {
+                        active_cnt += 1.0;
+                        if osvc.priority > svc.priority {
+                            slow_cnt += 1.0;
+                        }
+                        spd_sum += (a.train.speed() / a.consist.max_speed_m_s.max(1.0)) as f32;
+                        if a.train.speed() < 3.0 {
+                            merge_q += 1.0;
+                        }
+                    }
+                }
+            }
+
+            let mut outage_active = 0.0_f32;
+            let mut hard_outage = 0.0_f32;
+            let mut outage_rem = 0.0_f32;
+            let mut severe_tsr_min_mps: f64 = 130.0 / 3.6;
+            for d in &self.disruptions {
+                if let DivisionDisruption::CorridorOutage {
+                    corridor,
+                    start_s,
+                    end_s,
+                    speed_cap_m_s,
+                    ..
+                } = d
+                {
+                    if corridor == corr && self.t >= *start_s - 900.0 && self.t <= *end_s {
+                        outage_active = 1.0;
+                        if *speed_cap_m_s <= 0.1 {
+                            hard_outage = 1.0;
+                        } else {
+                            severe_tsr_min_mps = severe_tsr_min_mps.min(*speed_cap_m_s);
+                        }
+                        outage_rem =
+                            outage_rem.max(((*end_s - self.t) / 7_200.0).clamp(0.0, 2.0) as f32);
+                    }
+                }
+            }
+
+            let key = self.route_key_for(corr, dir, svc.priority);
+            if let Some(r) = self.base_world.corridor_routes.get(&key) {
+                for &c in r {
+                    let mps = self.graph.mps[c.index()];
+                    if mps < self.base_mps[c.index()] - 0.5 && mps > 0.1 {
+                        severe_tsr_min_mps = severe_tsr_min_mps.min(mps);
+                    }
+                }
+            }
+
+            feats[base] = (active_cnt / 20.0).clamp(0.0, 2.0);
+            feats[base + 1] = (slow_cnt / 12.0).clamp(0.0, 2.0);
+            feats[base + 2] = if active_cnt > 0.0 {
+                (spd_sum / active_cnt).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            feats[base + 3] = outage_active;
+            feats[base + 4] = hard_outage;
+            feats[base + 5] = outage_rem;
+            feats[base + 6] = (severe_tsr_min_mps / (130.0 / 3.6)).clamp(0.0, 1.0) as f32;
+            feats[base + 7] = (merge_q / 6.0).clamp(0.0, 2.0);
+        }
+
+        let regime_id = match self.active_regime {
+            SeasonalRegime::Normal => 0.0,
+            SeasonalRegime::Monsoon => 0.5,
+            SeasonalRegime::WinterFog => 1.0,
+        };
+        feats[16] = priority_norm(svc.priority);
+        feats[17] = ((self.t - svc.stops[0].sch_departure_s) / 1_800.0).clamp(-1.0, 5.0) as f32;
+        feats[18] = if dir == CorridorDirection::Up { 1.0 } else { 0.0 };
+        feats[19] = regime_id;
+        feats
+    }
+
+    fn build_observation(&self) -> DivisionObservation {
+        let Some(dec) = self.pending_decision else {
+            return DivisionObservation::default();
+        };
+
+        match dec {
+            PendingDecision::Coordinator {
+                service_idx,
+                coord_mask,
+            } => DivisionObservation {
+                decision_level: 1,
+                coord_feats: self.build_coord_feats(service_idx),
+                coord_mask,
+                node_feats: [[0.0; F_NODE]; N_LOCAL],
+                adj_mask: [[0.0; N_LOCAL]; N_LOCAL],
+                focal_feats: [0.0; F_FOCAL],
+                local_mask: [true, false, false, false, false],
+            },
+            PendingDecision::LocalJunction {
+                active_idx,
+                junction_idx,
+                local_mask,
+            } => {
+                let (sub_circuits, adj_mask) = &self.junction_subgraphs[junction_idx];
+                let mut node_feats = [[0.0_f32; F_NODE]; N_LOCAL];
+                let focal = &self.active[active_idx];
+                let focal_svc = &self.services[focal.service_idx];
+                let focal_dir = focal_svc.direction;
+
+                let mut occ_by_cid: HashMap<CircuitId, usize> = HashMap::new();
+                for (i, a) in self.active.iter().enumerate() {
+                    for &cid in a.train.occupied_circuits() {
+                        occ_by_cid.insert(cid, i);
+                    }
+                }
+
+                let mut locked_cids: HashSet<CircuitId> = HashSet::new();
+                let mut overlap_cids: HashSet<CircuitId> = HashSet::new();
+                for ar in self.ei.active_routes.values() {
+                    let def = &self.ei.routes[ar.route_id.index()];
+                    for &c in &def.path_circuits[ar.released_up_to..] {
+                        locked_cids.insert(c);
+                    }
+                    if !ar.overlap_released {
+                        for &c in def
+                            .signal_overlap_circuits
+                            .iter()
+                            .chain(def.block_overlap_circuits.iter())
+                        {
+                            overlap_cids.insert(c);
+                        }
+                    }
+                }
+
+                for (n_idx, &cid) in sub_circuits.iter().enumerate().take(N_LOCAL) {
+                    let c_idx = cid.index();
+                    let f = &mut node_feats[n_idx];
+                    match self.graph.kinds[c_idx] {
+                        TrackKind::Main => f[0] = 1.0,
+                        TrackKind::Loop => f[1] = 1.0,
+                        TrackKind::SwitchZone => f[2] = 1.0,
+                        TrackKind::OverlapZone => f[3] = 1.0,
+                    }
+                    f[4] = (self.graph.lengths[c_idx] / 1_500.0).clamp(0.0, 2.0) as f32;
+                    f[5] = (self.graph.mps[c_idx] / (160.0 / 3.6)).clamp(0.0, 1.5) as f32;
+                    f[6] = if self.graph.mps[c_idx] < self.base_mps[c_idx] - 0.1 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    f[7] = if occ_by_cid.contains_key(&cid) { 1.0 } else { 0.0 };
+                    f[8] = if locked_cids.contains(&cid) { 1.0 } else { 0.0 };
+                    f[9] = if overlap_cids.contains(&cid) { 1.0 } else { 0.0 };
+
+                    if let Some(&t_idx) = occ_by_cid.get(&cid) {
+                        let a = &self.active[t_idx];
+                        let svc = &self.services[a.service_idx];
+                        f[10] = priority_norm(svc.priority);
+                        f[11] = (a.train.speed() / a.consist.max_speed_m_s.max(1.0)).clamp(0.0, 1.0)
+                            as f32;
+                        f[12] = (a.last_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32;
+                        f[13] = if matches!(a.dwell, DwellState::Dwelling { .. }) {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        f[14] = if a.last_kavach_braking { 1.0 } else { 0.0 };
+                        f[15] = if svc.direction == focal_dir { 1.0 } else { 0.0 };
+                    }
+                }
+
+                let mut best_gap_s = 900.0_f64;
+                let mut faster_prio = 0.0_f32;
+                let mut faster_delay_s = 0.0_f64;
+                let mut ahead_gap_s = 900.0_f64;
+                for (i, other) in self.active.iter().enumerate() {
+                    if i == active_idx || other.assigned_corridor != focal.assigned_corridor {
+                        continue;
+                    }
+                    let osvc = &self.services[other.service_idx];
+                    if osvc.direction != focal_dir {
+                        continue;
+                    }
+                    if osvc.priority < focal_svc.priority && other.train.head_s() < focal.train.head_s() {
+                        let dist = focal.train.head_s() - other.train.head_s();
+                        if dist <= 25_000.0 {
+                            let est_gap = dist / other.consist.max_speed_m_s.max(15.0);
+                            if est_gap < best_gap_s {
+                                best_gap_s = est_gap;
+                                faster_prio = priority_norm(osvc.priority);
+                                faster_delay_s = other.last_delay_s;
+                            }
+                        }
+                    } else if other.train.head_s() > focal.train.head_s() {
+                        let dist = other.train.head_s() - focal.train.head_s();
+                        if dist <= 25_000.0 {
+                            let est_gap = dist / focal.consist.max_speed_m_s.max(15.0);
+                            if est_gap < ahead_gap_s {
+                                ahead_gap_s = est_gap;
+                            }
+                        }
+                    }
+                }
+
+                let j = &self.junctions[junction_idx];
+                let loop_occ = j.loop_circuits.iter().any(|c| occ_by_cid.contains_key(c));
+                let tod_angle = TAU * (self.t.rem_euclid(86_400.0) / 86_400.0);
+                let regime_id = match self.active_regime {
+                    SeasonalRegime::Normal => 0.0,
+                    SeasonalRegime::Monsoon => 0.5,
+                    SeasonalRegime::WinterFog => 1.0,
+                };
+
+                let focal_feats = [
+                    priority_norm(focal_svc.priority),
+                    (focal.train.speed() / focal.consist.max_speed_m_s.max(1.0)).clamp(0.0, 1.0)
+                        as f32,
+                    (focal.last_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
+                    (best_gap_s / 900.0).clamp(0.0, 1.0) as f32,
+                    faster_prio,
+                    if loop_occ { 1.0 } else { 0.0 },
+                    (focal.continuous_hold_s / 1_200.0).clamp(0.0, 2.0) as f32,
+                    tod_angle.sin() as f32,
+                    tod_angle.cos() as f32,
+                    regime_id,
+                    (ahead_gap_s / 900.0).clamp(0.0, 1.0) as f32,
+                    (faster_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
+                ];
+
+                DivisionObservation {
+                    decision_level: 2,
+                    coord_feats: [0.0; F_COORD],
+                    coord_mask: [true, false],
+                    node_feats,
+                    adj_mask: *adj_mask,
+                    focal_feats,
+                    local_mask,
+                }
+            }
+        }
+    }
+
+    fn build_summary(&self) -> DivisionEpisodeSummary {
+        let trains_scheduled = self.services.len();
+        let trains_completed = self.completed.len();
+        let freight_completed = self
+            .completed
+            .iter()
+            .filter(|r| r.source == "freight")
+            .count();
+
+        let priority_weighted_delay_s: f64 = self
+            .completed
+            .iter()
+            .map(|r| priority_weight(r.priority) * r.final_delay_s.max(0.0))
+            .sum();
+
+        let mut exp_delays: Vec<f64> = self
+            .completed
+            .iter()
+            .filter(|r| matches!(r.priority, TrainPriority::Premium | TrainPriority::Express))
+            .map(|r| r.final_delay_s)
+            .collect();
+        let mut emu_delays: Vec<f64> = self
+            .completed
+            .iter()
+            .filter(|r| r.priority == TrainPriority::SuburbanEmu)
+            .map(|r| r.final_delay_s)
+            .collect();
+        let mut frt_delays: Vec<f64> = self
+            .completed
+            .iter()
+            .filter(|r| r.priority == TrainPriority::Freight)
+            .map(|r| r.final_delay_s)
+            .collect();
+        exp_delays.sort_by(|a, b| a.total_cmp(b));
+        emu_delays.sort_by(|a, b| a.total_cmp(b));
+        frt_delays.sort_by(|a, b| a.total_cmp(b));
+
+        DivisionEpisodeSummary {
+            seed: self.current_seed,
+            trains_scheduled,
+            trains_completed,
+            completion_rate: if trains_scheduled > 0 {
+                trains_completed as f64 / trains_scheduled as f64
+            } else {
+                1.0
+            },
+            priority_weighted_delay_s,
+            express_p50_delay_s: quantile(&exp_delays, 0.50),
+            express_p90_delay_s: quantile(&exp_delays, 0.90),
+            emu_p50_delay_s: quantile(&emu_delays, 0.50),
+            emu_p90_delay_s: quantile(&emu_delays, 0.90),
+            freight_p50_delay_s: quantile(&frt_delays, 0.50),
+            freight_scheduled: self.freight_scheduled,
+            freight_completed,
+            loop_overtakes: self.loop_overtakes,
+            dynamic_reroutes: self.dynamic_reroutes,
+            handoffs_logged: self.handoffs.len(),
+            handoff_violations: self.handoff_violations,
+            spads: self.spads,
+            collisions: self.collisions,
+            decision_steps: self.decision_steps,
+            coord_decisions: self.coord_decisions,
+            local_decisions: self.local_decisions,
+            sim_train_hours: self.total_train_sim_s / 3600.0,
+        }
+    }
+
+    fn refresh_mps_and_disruptions(&mut self) {
+        let fog_cap = if self.fog_active {
+            self.active_fog_cap_m_s
+        } else {
+            None
+        };
+        for (i, &bm) in self.base_mps.iter().enumerate() {
+            self.graph.mps[i] = match fog_cap {
+                Some(fc) => bm.min(fc),
+                None => bm,
+            };
+        }
+        for (co, &is_on) in self.caution_orders.iter().zip(self.active_tsrs.iter()) {
+            if is_on {
+                let idx = co.circuit_id.index();
+                if idx < self.graph.mps.len() {
+                    self.graph.mps[idx] = self.graph.mps[idx].min(co.speed_limit_m_s);
+                }
+            }
+        }
+
+        self.blocked_circuits.clear();
+        let base_hwh = self
+            .base_world
+            .terminal_platforms
+            .get("HWH")
+            .map_or(6, |v| v.len().max(2));
+        let base_bwn = self
+            .base_world
+            .terminal_platforms
+            .get("BWN")
+            .map_or(4, |v| v.len().max(2));
+        self.hwh_platform_cap = base_hwh;
+        self.bwn_platform_cap = base_bwn;
+
+        for d in &self.disruptions {
+            match d {
+                DivisionDisruption::CorridorOutage {
+                    circuit_ids,
+                    start_s,
+                    end_s,
+                    speed_cap_m_s,
+                    ..
+                } => {
+                    if self.t >= *start_s && self.t < *end_s {
+                        if *speed_cap_m_s <= 0.1 {
+                            for &c in circuit_ids {
+                                self.blocked_circuits.insert(c);
+                            }
+                        } else {
+                            for &c in circuit_ids {
+                                let idx = c.index();
+                                if idx < self.graph.mps.len() {
+                                    self.graph.mps[idx] = self.graph.mps[idx].min(*speed_cap_m_s);
+                                }
+                            }
+                        }
+                    }
+                }
+                DivisionDisruption::TerminalPlatformOutage {
+                    terminal,
+                    start_s,
+                    end_s,
+                    ..
+                } => {
+                    if self.t >= *start_s && self.t < *end_s {
+                        if terminal == "HWH" {
+                            self.hwh_platform_cap = base_hwh.saturating_sub(1).max(1);
+                        } else if terminal == "BWN" {
+                            self.bwn_platform_cap = base_bwn.saturating_sub(1).max(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        for act in &mut self.active {
+            let mut cum_s = 0.0;
+            act.speed_restrictions.clear();
+            for &cid in act.train.route() {
+                act.speed_restrictions.push(SpeedRestriction {
+                    start_s: cum_s,
+                    limit_m_s: self.graph.mps[cid.index()],
+                });
+                cum_s += self.graph.lengths[cid.index()];
+            }
+        }
+    }
+
+    fn collect_occupied(&self) -> HashSet<CircuitId> {
+        let mut occ = HashSet::with_capacity(self.active.len() * 2 + 16);
+        for a in &self.active {
+            for &cid in a.train.occupied_circuits() {
+                occ.insert(cid);
+            }
+        }
+        occ
+    }
+
+    fn splice_route(&mut self, active_idx: usize, route_id: RouteId) {
+        let def = &self.ei.routes[route_id.index()];
+        if def.path_circuits.is_empty() {
+            return;
+        }
+        let act = &mut self.active[active_idx];
+        let cur_route = act.train.route();
+        let Some(start_pos) = cur_route.iter().position(|&c| c == def.path_circuits[0]) else {
+            return;
+        };
+        let end_pos = start_pos + def.path_circuits.len();
+        if end_pos > cur_route.len() {
+            return;
+        }
+        let head_pos = cur_route
+            .iter()
+            .position(|&c| c == act.train.head_circuit())
+            .unwrap_or(0);
+        if head_pos >= start_pos {
+            return;
+        }
+
+        let mut new_route = cur_route.to_vec();
+        new_route[start_pos..end_pos].copy_from_slice(&def.path_circuits);
+        if let Ok(updated) = MultiBlockTrain::new_with_dir(
+            new_route,
+            &self.graph,
+            act.train.length(),
+            act.train.head_s(),
+            act.train.speed(),
+            act.train.traversal_dir(),
+        ) {
+            let (stop_signals, speed_restrictions) = index_route_features(
+                &updated,
+                &self.graph,
+                &self.ei,
+                &self.signal_routes,
+                &self.circuit_stop_signals,
+            );
+            let next_signal_idx = stop_signals.partition_point(|&(_, s)| s < updated.head_s());
+            act.train = updated;
+            act.stop_signals = stop_signals;
+            act.speed_restrictions = speed_restrictions;
+            act.next_signal_idx = next_signal_idx;
+        }
+    }
+}
+
+fn build_local_subgraph(
+    graph: &TrackGraph,
+    center: CircuitId,
+) -> (Vec<CircuitId>, [[f32; N_LOCAL]; N_LOCAL]) {
+    let mut visited: Vec<CircuitId> = Vec::with_capacity(N_LOCAL);
+    let mut seen: HashSet<CircuitId> = HashSet::new();
+    let mut q: VecDeque<(CircuitId, usize)> = VecDeque::new();
+    seen.insert(center);
+    q.push_back((center, 0));
+
+    while let Some((cid, depth)) = q.pop_front() {
+        visited.push(cid);
+        if visited.len() >= N_LOCAL {
+            break;
+        }
+        if depth >= 8 {
+            continue;
+        }
+        let idx = cid.index();
+        for &nb in &[
+            graph.next_normal[idx],
+            graph.next_reverse[idx],
+            graph.prev_normal[idx],
+            graph.prev_reverse[idx],
+        ] {
+            if let Some(nc) = nb {
+                if seen.insert(nc) {
+                    q.push_back((nc, depth + 1));
+                }
+            }
+        }
+    }
+
+    let mut pos_map: HashMap<CircuitId, usize> = HashMap::new();
+    for (i, &c) in visited.iter().enumerate() {
+        pos_map.insert(c, i);
+    }
+
+    let mut adj = [[0.0_f32; N_LOCAL]; N_LOCAL];
+    for (i, &c) in visited.iter().enumerate() {
+        adj[i][i] = 1.0;
+        let idx = c.index();
+        for &nb in &[
+            graph.next_normal[idx],
+            graph.next_reverse[idx],
+            graph.prev_normal[idx],
+            graph.prev_reverse[idx],
+        ] {
+            if let Some(nc) = nb {
+                if let Some(&j) = pos_map.get(&nc) {
+                    adj[i][j] = 1.0;
+                    adj[j][i] = 1.0;
+                }
+            }
+        }
+    }
+
+    (visited, adj)
+}
+
+fn index_route_features(
+    train: &MultiBlockTrain,
+    graph: &TrackGraph,
+    ei: &InterlockingState,
+    signal_routes: &HashMap<SignalId, Vec<(RouteId, usize, bool)>>,
+    circuit_stop_signals: &HashMap<CircuitId, Vec<(SignalId, f64, TraversalDir)>>,
+) -> (Vec<(SignalId, f64)>, Vec<SpeedRestriction>) {
+    let mut stop_signals = Vec::new();
+    let mut restrictions = Vec::new();
+    let mut cum_s = 0.0;
+    let dir = train.traversal_dir();
+    let route = train.route();
+
+    for (r_idx, &cid) in route.iter().enumerate() {
+        let len = graph.lengths[cid.index()];
+        if let Some(sigs) = circuit_stop_signals.get(&cid) {
+            for &(sid, offset_m, sdir) in sigs {
+                if sdir == dir {
+                    // O(1) topological approach & outgoing path match via signal_routes
+                    let route_matches = signal_routes
+                        .get(&sid)
+                        .is_some_and(|cands| {
+                            cands.iter().any(|&(rid, _, _)| {
+                                let rdef = &ei.routes[rid.index()];
+                                let app_ok = rdef.approach_circuit.is_none_or(|app_tc| {
+                                    cid == app_tc || (r_idx > 0 && route[r_idx - 1] == app_tc)
+                                });
+                                let path_ok = rdef.path_circuits.first().is_none_or(|&p0| {
+                                    cid == p0
+                                        || (r_idx + 1 < route.len() && route[r_idx + 1] == p0)
+                                });
+                                app_ok && path_ok
+                            })
+                        });
+                    if !route_matches {
+                        continue;
+                    }
+                    let pos_in_tc = match dir {
+                        TraversalDir::Forward => offset_m,
+                        TraversalDir::Backward => (len - offset_m).clamp(0.0, len),
+                    };
+                    stop_signals.push((sid, cum_s + pos_in_tc));
+                }
+            }
+        }
+        restrictions.push(SpeedRestriction {
+            start_s: cum_s,
+            limit_m_s: graph.mps[cid.index()],
+        });
+        cum_s += len;
+    }
+    stop_signals.sort_by(|a, b| a.1.total_cmp(&b.1));
+    (stop_signals, restrictions)
+}
+
+#[inline]
+fn priority_weight(p: TrainPriority) -> f64 {
+    match p {
+        TrainPriority::Premium => 4.0,
+        TrainPriority::Express => 3.0,
+        TrainPriority::SuburbanEmu => 1.5,
+        TrainPriority::Freight => 0.5,
+    }
+}
+
+#[inline]
+fn priority_norm(p: TrainPriority) -> f32 {
+    match p {
+        TrainPriority::Premium => 1.0,
+        TrainPriority::Express => 0.75,
+        TrainPriority::SuburbanEmu => 0.40,
+        TrainPriority::Freight => 0.15,
+    }
+}
+
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() - 1) as f64 * q.clamp(0.0, 1.0)).round() as usize;
+    sorted[idx]
+}

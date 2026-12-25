@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ir-core",
+    "crates/ir-physics",
+    "crates/ir-interlocking",
+    "crates/ir-sim",
+    "crates/ir-py",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Rupam Neogi"]
+repository = "https://github.com/plant7-arch/ir-sim"
+
+[workspace.dependencies]
+proptest = "1.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = "1.3"
+rand = "0.8"
+rand_chacha = "0.3"
+rayon = "1.10"
+pyo3 = { version = "0.22", features = ["extension-module"] }
+numpy = "0.22"

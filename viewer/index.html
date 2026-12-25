@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IR-Sim EI VDU &amp; COA Stringline Viewer — HWH–BWN Chord</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Control Bar & Live KPI HUD -->
+    <header id="topbar">
+      <div class="bar-row">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-title">IR-SIM EI VDU</span>
+          <span id="corridor-subtitle" class="brand-sub">Loading trace...</span>
+        </div>
+
+        <div class="playback-controls">
+          <select id="replay-select" class="select" title="Select Dispatcher Replay">
+            <option value="./data/greater_kolkata_mega_24h.json" selected>Greater Kolkata Mega-Network (3 Div / 2 Zones, 2,394 km)</option>
+            <option value="./data/howrah_division_full_24h.json">Howrah Division Full (968 km, 12 Corridors, 1,153 trains)</option>
+            <option value="./data/sealdah_division_24h.json">Sealdah Division ER (674 km, 12 Corridors, 1,499 trains)</option>
+            <option value="./data/kharagpur_division_24h.json">Kharagpur Division SER (730 km, 9 Corridors, 519 trains)</option>
+            <option value="./data/howrah_division_stress_rl.json">Stress 3h Chord Outage: Hier-GNN+RL</option>
+            <option value="./data/howrah_division_stress_heur.json">Stress 3h Chord Outage: Heuristic-Priority</option>
+            <option value="./data/howrah_division_24h_rl.json">Howrah Division RL (3-Corridor)</option>
+            <option value="./data/hwh_bwn_24h_rl_seed2000.json">Chord Masked-PPO+GNN (Normal)</option>
+            <option value="./data/hwh_bwn_24h_heuristic_seed2000.json">Chord Heuristic-Priority (Normal)</option>
+            <option value="./data/hwh_bwn_24h_fcfs_seed2000.json">Chord FCFS (Normal)</option>
+            <option value="./data/hwh_bwn_24h_rl_fog_seed2000.json">Chord Masked-PPO+GNN (WinterFog)</option>
+          </select>
+          <button id="btn-step-back" class="btn" title="Step -5s (Left Arrow)">-5s</button>
+          <button id="btn-play" class="btn btn-primary" title="Play / Pause (Space)">Play</button>
+          <button id="btn-step-fwd" class="btn" title="Step +5s (Right Arrow)">+5s</button>
+          <select id="speed-select" class="select" title="Playback Speed">
+            <option value="1">1×</option>
+            <option value="5">5×</option>
+            <option value="15" selected>15×</option>
+            <option value="60">60×</option>
+            <option value="300">300×</option>
+          </select>
+          <div id="clock-display" class="clock">00:00:00</div>
+        </div>
+
+        <div class="kpi-strip">
+          <div class="kpi"><span class="kpi-lbl">ACTIVE</span><span id="kpi-active" class="kpi-val">0</span></div>
+          <div class="kpi"><span class="kpi-lbl">DONE</span><span id="kpi-done" class="kpi-val">0/111</span></div>
+          <div class="kpi"><span class="kpi-lbl">P50 DLY</span><span id="kpi-p50" class="kpi-val">0s</span></div>
+          <div class="kpi"><span class="kpi-lbl">MAX DLY</span><span id="kpi-max" class="kpi-val">0s</span></div>
+          <div class="kpi"><span class="kpi-lbl">KAVACH</span><span id="kpi-kavach" class="kpi-val kpi-amber">0</span></div>
+          <div class="kpi"><span class="kpi-lbl">SPADS</span><span id="kpi-spads" class="kpi-val kpi-green">0</span></div>
+          <div class="kpi"><span class="kpi-lbl">COLL</span><span id="kpi-coll" class="kpi-val kpi-green">0</span></div>
+        </div>
+      </div>
+
+      <div class="bar-row bar-row-secondary">
+        <div class="scrubber-wrap">
+          <input id="time-scrubber" type="range" min="0" max="86400" step="1" value="18000" />
+        </div>
+
+        <div class="camera-jumps">
+          <button class="btn btn-sm jump-btn" data-jump="full">Full Corridor</button>
+          <button class="btn btn-sm jump-btn" data-jump="HWH">HWH</button>
+          <button class="btn btn-sm jump-btn" data-jump="DKAE">DKAE</button>
+          <button class="btn btn-sm jump-btn" data-jump="KQU">KQU</button>
+          <button class="btn btn-sm jump-btn" data-jump="MSAE">MSAE</button>
+          <button class="btn btn-sm jump-btn" data-jump="SKG">SKG</button>
+          <button class="btn btn-sm jump-btn" data-jump="BWN">BWN</button>
+        </div>
+
+        <div class="view-toggles">
+          <button id="btn-view-mode" class="btn btn-sm btn-accent">EI Schematic View</button>
+          <label class="toggle-lbl"><input id="chk-eoa" type="checkbox" checked /> Kavach EoA</label>
+          <label class="toggle-lbl"><input id="chk-gtfs" type="checkbox" /> GTFS Dashed</label>
+          <label class="toggle-lbl"><input id="chk-compare-fcfs" type="checkbox" /> Compare vs FCFS</label>
+        </div>
+      </div>
+    </header>
+
+    <!-- Center Workspace: Main Canvas + COA Stringline + Right Inspector -->
+    <div id="workspace">
+      <div id="left-col">
+        <!-- Main EI VDU / OSM Map Viewport -->
+        <section id="vdu-panel" class="panel">
+          <div class="panel-header">
+            <span id="vdu-title">EI TRACK-CIRCUIT &amp; 4-ASPECT MACLS VDU</span>
+            <div class="legend">
+              <span><i class="sw" style="background:#3b4656"></i>Free</span>
+              <span><i class="sw" style="background:#e8edf5"></i>Locked</span>
+              <span><i class="sw" style="background:#ff3b3b"></i>Occupied</span>
+              <span><i class="sw" style="background:#f5a623"></i>Overlap</span>
+              <span><i class="sw" style="background:#00d4ff"></i>Premium</span>
+              <span><i class="sw" style="background:#ff6b9d"></i>Express</span>
+              <span><i class="sw" style="background:#38e54d"></i>EMU</span>
+              <span><i class="sw" style="background:#ffb703"></i>Freight</span>
+            </div>
+          </div>
+          <div id="vdu-canvas-wrap" class="canvas-wrap">
+            <canvas id="vdu-canvas"></canvas>
+            <div id="vdu-tooltip" class="tooltip hidden"></div>
+          </div>
+        </section>
+
+        <!-- Bottom COA Time-Distance Stringline Chart -->
+        <section id="coa-panel" class="panel">
+          <div class="panel-header">
+            <span id="coa-title">COA TIME–DISTANCE STRINGLINE (00:00 – 24:00)</span>
+            <div class="view-toggles">
+              <select id="corridor-select" class="select" title="Select Corridor for COA Stringline">
+                <option value="All" selected>All Corridors</option>
+                <option value="Chord">Chord Line (95.1 km)</option>
+                <option value="Main">Main Line (108.1 km)</option>
+                <option value="Tarakeswar">Tarakeswar Branch (37.3 km)</option>
+              </select>
+              <span class="hint">Click/drag to seek · Click trajectory to focus</span>
+            </div>
+          </div>
+          <div id="coa-canvas-wrap" class="canvas-wrap">
+            <canvas id="coa-canvas"></canvas>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Sidebar: Selected Train Inspector -->
+      <aside id="sidebar" class="panel">
+        <div class="panel-header">
+          <span>TRAIN INSPECTOR</span>
+          <label class="toggle-lbl"><input id="chk-follow" type="checkbox" /> Follow</label>
+        </div>
+        <div id="inspector-body" class="inspector-body">
+          <div class="empty-msg">Click any train on the VDU or COA stringline chart to inspect telemetry.</div>
+        </div>
+
+        <div class="panel-header sub-header">
+          <span>TOP-5 DELAYED TRAINS</span>
+        </div>
+        <div id="top-delayed-list" class="delayed-list"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
