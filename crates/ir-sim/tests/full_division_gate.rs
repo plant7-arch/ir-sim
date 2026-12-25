@@ -47,7 +47,7 @@ fn full_howrah_division_passes_ei_validation() {
     assert!(world.ei.single_line_sections.len() >= 12);
     assert!(world.timetable.len() >= 500);
     println!(
-        "[Phase 6B EI] Validated {:.2} km | {} stations | {} circuits | {} signals | {} routes | {} SL sections | {} GTFS trains",
+        "[Full Division EI] Validated {:.2} km | {} stations | {} circuits | {} signals | {} routes | {} SL sections | {} GTFS trains",
         total_km,
         world.stations.len(),
         world.graph.num_circuits(),
@@ -107,7 +107,7 @@ fn full_howrah_division_24h_replay() {
     let th_per_sec = summary.sim_train_hours / wall_s.max(1e-6);
 
     println!(
-        "[Phase 6B 24h Replay] {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | Exp p50/p90={:.0}s/{:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
+        "[Full Division 24h Replay] {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | Exp p50/p90={:.0}s/{:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
         summary.trains_completed,
         summary.trains_scheduled,
         summary.completion_rate * 100.0,

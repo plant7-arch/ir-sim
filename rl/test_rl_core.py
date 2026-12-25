@@ -1,4 +1,4 @@
-"""Phase 4 Mandatory Exit-Gate Tests: PyO3 FFI, Throughput/Memory, and RL vs. FCFS."""
+"""Mandatory RL Exit-Gate Tests: PyO3 FFI, Throughput/Memory, and RL vs. FCFS."""
 
 from __future__ import annotations
 

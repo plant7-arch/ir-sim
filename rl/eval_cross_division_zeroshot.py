@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 7 Cross-Division (ER Sealdah) & Cross-Zone (SER Kharagpur) Zero-Shot GNN Benchmark (Seeds 5000..5009)."""
+"""Cross-Division (ER Sealdah) & Cross-Zone (SER Kharagpur) Zero-Shot GNN Benchmark (Seeds 5000..5009)."""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def benchmark_1thread_and_export(
     obs = env.reset(
         seeds=[seed],
         record_trace_env0=(trace_out is not None),
-        trace_label=f"Zero-Shot Phase 5 GNN ({label})",
+        trace_label=f"Zero-Shot Core-Trained GNN ({label})",
     )
     while True:
         acts = policy_fn(obs)
@@ -146,7 +146,7 @@ def main() -> None:
     zeroshot_gnn = load_p5_zeroshot_policy()
     test_seeds = list(range(5000, 5010))
 
-    print("\n=== Phase 7: Cross-Division & Cross-Zone Zero-Shot GNN Benchmark (Frozen Phase 5 GNN, Seeds 5000..5009) ===")
+    print("\n=== Cross-Division & Cross-Zone Zero-Shot GNN Benchmark (Frozen Core-Trained GNN, Seeds 5000..5009) ===")
     header = (
         f"{'Division':<30} | {'Policy':<22} | {'PWD':>10} | {'vs FCFS':>8} | {'vs Heur':>8} | "
         f"{'Exp p50/p90':>13} | {'EMU p50':>7} | {'Frt p50':>7} | {'Ovtk':>6} | {'Comp':>6} | {'S/C/H':>5}"
@@ -162,7 +162,7 @@ def main() -> None:
         for name, r in [
             ("FCFS", r_fcfs),
             ("Heuristic-Priority", r_heur),
-            ("Zero-Shot Phase 5 GNN", r_gnn),
+            ("Zero-Shot Core-Trained GNN", r_gnn),
         ]:
             vs_fcfs = (r["pwd"] - r_fcfs["pwd"]) / max(r_fcfs["pwd"], 1e-6) * 100.0
             vs_heur = (r["pwd"] - r_heur["pwd"]) / max(r_heur["pwd"], 1e-6) * 100.0

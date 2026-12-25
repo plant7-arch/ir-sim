@@ -49,7 +49,7 @@ pub enum DivisionDisruption {
     },
 }
 
-/// Preset severe disruption scenarios for Phase 5.1 multi-corridor stress testing.
+/// Preset severe disruption scenarios for multi-corridor stress testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum StressPreset {
     #[default]

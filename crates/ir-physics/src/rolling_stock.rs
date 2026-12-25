@@ -196,14 +196,14 @@ impl TrainConsist {
         }
     }
 
-    /// 3-Phase 12-car Kolkata / Indian Railways Suburban EMU rake.
-    /// Specs from `phase2_plan.md` & `data_source.md`:
+    /// 12-car AC traction Kolkata / Indian Railways Suburban EMU rake.
+    /// Specs from RDSO EMU datasheet & Kolkata Suburban Rail:
     /// - 288 m length (12 x 24 m), 520 t loaded mass, 110 km/h MPS
     /// - 0.60 m/s² accel (0–40 km/h), 0.76 m/s² service decel, 1.00 m/s² emergency decel
     /// - rotational mass factor 1.06
     pub fn emu_12_car() -> Self {
         Self {
-            name: "3-Phase EMU (12-car)".to_string(),
+            name: "AC Traction EMU (12-car)".to_string(),
             length_m: 12.0 * 24.0, // 288.0 m
             loco_mass_t: 520.0,    // distributed traction EMU total loaded mass
             trailing_mass_t: 0.0,

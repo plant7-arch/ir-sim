@@ -21,7 +21,7 @@ DELAY_PROFILE = str(ROOT / "data" / "corridors" / "hwh_bwn_delay_profile.json")
 LOCAL_PRETRAIN_CKPT = ROOT / "rl" / "checkpoints" / "best_ppo_gnn.pt"
 HIER_CKPT_PATH = ROOT / "rl" / "checkpoints" / "best_hierarchical_gnn.pt"
 STRESS_CKPT_PATH = ROOT / "rl" / "checkpoints" / "best_hierarchical_gnn_stress.pt"
-METRICS_PATH = ROOT / "rl" / "runs" / "phase5_training_metrics.json"
+METRICS_PATH = ROOT / "rl" / "runs" / "core_training_metrics.json"
 
 
 @torch.no_grad()
@@ -73,15 +73,15 @@ def train(args: argparse.Namespace) -> None:
 
     ckpt_out = STRESS_CKPT_PATH if args.stress_mix else HIER_CKPT_PATH
 
-    # Transfer-initialize from Phase 5 checkpoint in --stress-mix mode, else Phase 4.1 Level 2
+    # Transfer-initialize from hierarchical checkpoint in --stress-mix mode, else pretrained Level-2 Local GNN
     if args.stress_mix and HIER_CKPT_PATH.exists():
         p5_ckpt = torch.load(HIER_CKPT_PATH, map_location=device, weights_only=False)
         agent.load_state_dict(p5_ckpt["agent_state_dict"])
-        print(f"[Hier-RL] Loaded Phase 5 Hierarchical weights from {HIER_CKPT_PATH.name}")
+        print(f"[Hier-RL] Loaded Core-Trained Hierarchical weights from {HIER_CKPT_PATH.name}")
     elif LOCAL_PRETRAIN_CKPT.exists():
         p4_ckpt = torch.load(LOCAL_PRETRAIN_CKPT, map_location=device, weights_only=False)
         agent.local_gnn.load_state_dict(p4_ckpt["model_state_dict"])
-        print(f"[Hier-RL] Loaded Phase 4.1 Level-2 Local GNN weights from {LOCAL_PRETRAIN_CKPT.name}")
+        print(f"[Hier-RL] Loaded pretrained Level-2 Local GNN weights from {LOCAL_PRETRAIN_CKPT.name}")
 
     # 1-second warm-start for Level 1 Coordinator so ES starts in the non-congested basin
     rng_ws = np.random.default_rng(args.seed)

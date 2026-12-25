@@ -1,4 +1,4 @@
-"""Phase 5 Mandatory Hierarchical RL Exit-Gate Tests on the Howrah Division."""
+"""Mandatory Hierarchical RL Exit-Gate Tests on the Howrah Division."""
 
 from __future__ import annotations
 

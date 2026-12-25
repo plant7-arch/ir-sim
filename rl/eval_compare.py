@@ -38,7 +38,7 @@ def fcfs_policy(obs: dict) -> np.ndarray:
 
 
 def heuristic_priority_policy(obs: dict) -> np.ndarray:
-    """Rule-based priority baseline matching Phase 3 overtaking heuristic."""
+    """Rule-based priority baseline matching the simulator overtaking heuristic."""
     masks = obs["action_mask"]
     ff = obs["focal_feats"]
     n = masks.shape[0]

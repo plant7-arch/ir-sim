@@ -1,4 +1,4 @@
-"""Phase 2 Python ETL integrity & sanity tests for HWH-BWN Chord corridor."""
+"""Python ETL integrity & sanity tests for HWH-BWN Chord corridor."""
 
 import json
 from pathlib import Path

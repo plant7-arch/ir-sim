@@ -30,7 +30,7 @@ pub struct SignalledCorridorFixture {
     pub route_c_main_in: RouteId,
 }
 
-/// Builds Fixture 1 on top of Phase 0's `build_three_station_corridor()`.
+/// Builds Fixture 1 on top of `build_three_station_corridor()`.
 pub fn build_signalled_corridor() -> SignalledCorridorFixture {
     let corridor = build_three_station_corridor();
     let up_main = corridor.graph.trace_route(corridor.up_start);

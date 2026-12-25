@@ -1,7 +1,7 @@
 use crate::graph::{CircuitId, Direction, StationId, SwitchId, TrackGraph, TrackKind};
 
-/// Handles for the Phase 0 hardcoded 20 km, 3-station synthetic double-line corridor,
-/// with Phase-1-ready point track circuits (50 m) and MACLS overlap boundaries (120 m / 180 m).
+/// Handles for the hardcoded 20 km, 3-station synthetic double-line corridor,
+/// with dedicated point track circuits (50 m) and MACLS overlap boundaries (120 m / 180 m).
 #[derive(Debug, Clone)]
 pub struct SyntheticCorridor {
     pub graph: TrackGraph,
@@ -31,7 +31,7 @@ pub struct SyntheticCorridor {
     pub station_b_up_block_overlap_tc: CircuitId,
 }
 
-/// Builds the hardcoded Phase 0 synthetic corridor:
+/// Builds the hardcoded 20 km synthetic corridor:
 /// - 20 km double-line corridor (UP: 0 -> 20 km, DOWN: 20 -> 0 km)
 /// - 3 stations:
 ///   - Station A: 0.0 km – 1.0 km

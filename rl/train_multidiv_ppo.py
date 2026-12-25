@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Phase 9: Multi-Division KL-Anchored Masked-PPO Fine-Tuning (`best_multidiv_gnn.pt`).
+Multi-Division KL-Anchored Masked-PPO Fine-Tuning (`best_multidiv_gnn.pt`).
 
 Fine-tunes `HierarchicalDivisionAgent` from `rl/checkpoints/best_hierarchical_gnn.pt`
 across all 3 uncapped divisions (ER Howrah, ER Sealdah, SER Kharagpur) with:
   - Per-division GAE & per-(division, level) advantage normalization
-  - KL anchor to frozen Phase 5 reference policy (`beta_kl = 0.02`)
+  - KL anchor to frozen Core-Trained GNN reference policy (`beta_kl = 0.02`)
   - Composite 4-bucket validation on seeds 3000..3003
   - Strict holdout of `greater_kolkata_mega.bin` (never touched during training)
 """
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DELAY_PROFILE = str(ROOT / "data" / "corridors" / "hwh_bwn_delay_profile.json")
 P5_CKPT = ROOT / "rl" / "checkpoints" / "best_hierarchical_gnn.pt"
 OUT_CKPT = ROOT / "rl" / "checkpoints" / "best_multidiv_gnn.pt"
-METRICS_OUT = ROOT / "rl" / "runs" / "phase9_multidiv_metrics.json"
+METRICS_OUT = ROOT / "rl" / "runs" / "multidiv_ppo_metrics.json"
 
 TRAIN_DIVS = [
     ("howrah", str(ROOT / "data" / "corridors" / "howrah_division_full.bin"), 80, "stress_mix"),
@@ -199,6 +199,8 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--minibatch-size", type=int, default=256)
     parser.add_argument("--critic-warmup", type=int, default=4)
+    parser.add_argument("--gamma", type=float, default=0.995)
+    parser.add_argument("--target-kl", type=float, default=0.025)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -207,7 +209,7 @@ def main() -> None:
     np.random.seed(args.seed)
     device = torch.device("cpu")
 
-    # 1. Warm-start directly from frozen Phase 5 checkpoint (no synthetic coordinator re-init)
+    # 1. Warm-start directly from frozen Core-Trained GNN checkpoint (no synthetic coordinator re-init)
     agent = HierarchicalDivisionAgent(
         coord_dim=ir_py.F_COORD,
         node_dim=ir_py.F_NODE,
@@ -228,17 +230,17 @@ def main() -> None:
 
     # 2. Precompute Heuristic-Priority baseline on 4 validation buckets (seeds 3000..3003)
     val_seeds = list(range(3000, 3004))
-    print("[phase9] Computing Heuristic-Priority validation baselines (seeds 3000..3003) ...")
+    print("[multidiv-ppo] Computing Heuristic-Priority validation baselines (seeds 3000..3003) ...")
     heur_pwds: dict[str, float] = {}
     for name, bin_path, frt, preset, disr in VAL_BUCKETS:
         r = evaluate_bucket(bin_path, frt, preset, disr, div_heuristic_priority_policy, val_seeds)
         heur_pwds[name] = r["pwd"]
         print(f"  [val-heur] {name:<18s}: PWD={r['pwd']:9.0f}s | comp={r['comp']*100:.1f}% | S/C/H={r['spads']}/{r['collisions']}/{r['handoff_viol']}")
 
-    # Evaluate Update 0 (frozen Phase 5 baseline)
+    # Evaluate Update 0 (frozen Core-Trained GNN baseline)
     base_score, base_buckets, base_safe = run_composite_validation(agent, device, heur_pwds, val_seeds)
     print(
-        f"[phase9] Update 00 (Phase 5 baseline): composite_vs_heur={base_score*100:+.3f}% | safe={base_safe} | "
+        f"[multidiv-ppo] Update 00 (Core-Trained baseline): composite_vs_heur={base_score*100:+.3f}% | safe={base_safe} | "
         + " | ".join(f"{k}={v['vs_heur']*100:+.2f}%" for k, v in base_buckets.items())
     )
     best_score = base_score
@@ -333,7 +335,7 @@ def main() -> None:
             _, _, next_val = step_batch_policy(agent, obs, device)
 
             # Per-division GAE
-            adv, ret = compute_gae(rew_buf, done_buf, val_buf, next_val, gamma=0.99, gae_lambda=0.95)
+            adv, ret = compute_gae(rew_buf, done_buf, val_buf, next_val, gamma=args.gamma, gae_lambda=0.95)
 
             # Split by level and normalize advantages PER (DIVISION, LEVEL)
             c_sel = levels_buf == 1
@@ -391,6 +393,7 @@ def main() -> None:
                 ref_l_logits, _ = ref_agent.local_gnn(t_nf, t_am, t_ff, t_mk)
 
         critic_only = upd <= args.critic_warmup
+        early_stop_l = False
         for _epoch in range(args.epochs):
             # Level 1 Coordinator update
             if has_c and t_ca.numel() >= 4:
@@ -412,7 +415,11 @@ def main() -> None:
                         ent_logs.append(0.0)
                         loss_logs.append(float(loss.item()))
                         continue
-                    logits, val = agent.coordinator(t_cf[idx], t_cm[idx])
+                    h = agent.coordinator.encode(t_cf[idx])
+                    hf = torch.cat([h, t_cf[idx]], dim=-1)
+                    logits_raw = agent.coordinator.actor_head(hf)
+                    logits = torch.where(t_cm[idx], logits_raw, torch.full_like(logits_raw, -1e9))
+                    val = agent.coordinator.critic_head(hf.detach()).squeeze(-1)
                     dist = Categorical(logits=logits)
                     new_lp = dist.log_prob(t_ca[idx])
                     ent = dist.entropy().mean()
@@ -432,7 +439,7 @@ def main() -> None:
                     loss_logs.append(float(loss.item()))
 
             # Level 2 Local GNN update
-            if has_l and t_la.numel() >= 4:
+            if has_l and t_la.numel() >= 4 and not early_stop_l:
                 l_perm = torch.randperm(t_la.numel(), device=device)
                 mb = min(args.minibatch_size, t_la.numel())
                 for start in range(0, t_la.numel(), mb):
@@ -451,9 +458,17 @@ def main() -> None:
                         ent_logs.append(0.0)
                         loss_logs.append(float(loss.item()))
                         continue
-                    logits, val = agent.local_gnn(t_nf[idx], t_am[idx], t_ff[idx], t_mk[idx])
+                    z = agent.local_gnn.encode(t_nf[idx], t_am[idx], t_ff[idx])
+                    zf = torch.cat([z, t_ff[idx]], dim=-1)
+                    logits_raw = agent.local_gnn.actor_head(zf)
+                    logits = torch.where(t_mk[idx], logits_raw, torch.full_like(logits_raw, -1e9))
+                    val = agent.local_gnn.critic_head(zf.detach()).squeeze(-1)
                     dist = Categorical(logits=logits)
                     new_lp = dist.log_prob(t_la[idx])
+                    approx_kl = float((t_llp[idx] - new_lp).mean().abs().item())
+                    if approx_kl > args.target_kl:
+                        early_stop_l = True
+                        break
                     ent = dist.entropy().mean()
                     ratio = (new_lp - t_llp[idx]).exp()
                     pg1 = -t_ladv[idx] * ratio
@@ -506,14 +521,14 @@ def main() -> None:
                 )
             tag = " *NEW BEST*" if improved else ""
             print(
-                f"[phase9] Upd {upd:02d}/{args.updates} | wall={upd_wall:5.1f}s | lr={cur_lr:.1e} | kl={mean_kl:.4f} | ent={mean_ent:.3f} | "
+                f"[multidiv-ppo] Upd {upd:02d}/{args.updates} | wall={upd_wall:5.1f}s | lr={cur_lr:.1e} | kl={mean_kl:.4f} | ent={mean_ent:.3f} | "
                 f"VAL={val_score*100:+.3f}% (safe={val_safe}) | "
                 + " | ".join(f"{k}={v['vs_heur']*100:+.2f}%" for k, v in val_buckets.items())
                 + tag
             )
         else:
             print(
-                f"[phase9] Upd {upd:02d}/{args.updates} | wall={upd_wall:5.1f}s | lr={cur_lr:.1e} | kl={mean_kl:.4f} | ent={mean_ent:.3f} | "
+                f"[multidiv-ppo] Upd {upd:02d}/{args.updates} | wall={upd_wall:5.1f}s | lr={cur_lr:.1e} | kl={mean_kl:.4f} | ent={mean_ent:.3f} | "
                 f"n_coord={rec['coord_samples']} n_local={rec['local_samples']}"
             )
 
@@ -526,7 +541,7 @@ def main() -> None:
     METRICS_OUT.parent.mkdir(parents=True, exist_ok=True)
     METRICS_OUT.write_text(json.dumps(history, indent=2), encoding="utf-8")
     print(
-        f"\n[phase9] Training complete in {total_wall/60.0:.2f} min | Best update={best_update} | "
+        f"\n[multidiv-ppo] Training complete in {total_wall/60.0:.2f} min | Best update={best_update} | "
         f"Composite val vs Heur: {base_score*100:+.3f}% -> {best_score*100:+.3f}% | "
         f"Saved -> {OUT_CKPT} & {METRICS_OUT}"
     )

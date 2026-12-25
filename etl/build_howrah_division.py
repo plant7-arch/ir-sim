@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 5 Real-Data Multi-Corridor ETL Pipeline for Eastern Railway Howrah Division.
+Real-Data Multi-Corridor ETL Pipeline for Eastern Railway Howrah Division.
 
 Stitches 3 real corridors from already-cached OSM (.osm.pbf / cache), Copernicus DEM GLO-30,
 and reclaimchennai/India_GTFS (national + Kolkata suburban):
@@ -137,7 +137,7 @@ def load_all_gtfs_coords() -> Dict[str, Tuple[float, float]]:
 
 
 def load_osm_graph():
-    """Loads cached in-bbox OSM rail graph (reused from Phase 2 extraction)."""
+    """Loads cached in-bbox OSM rail graph (reused from chord corridor extraction)."""
     cache_file = RAW_DIR / "hwh_bwn_osm_cache.json"
     assert cache_file.exists(), f"Missing OSM cache: {cache_file}"
     with open(cache_file, "r", encoding="utf-8") as f:

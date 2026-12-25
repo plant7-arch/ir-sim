@@ -16,10 +16,11 @@ data/corridors/*.json
 data/corridors/*.bin
 viewer/data/*.json
 
-# RL logs & intermediate model checkpoints (keep only the 252 KiB frozen Phase 5 GNN checkpoint)
+# RL logs & intermediate model checkpoints (keep only the 252 KiB Core-Trained & Multi-Div ES checkpoints)
 rl/logs/
 *.pt
 !rl/checkpoints/best_hierarchical_gnn.pt
+!rl/checkpoints/best_multidiv_gnn.pt
 
 # Editor / OS temp files
 *.swp

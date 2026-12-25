@@ -134,7 +134,7 @@ fn disrupted_freight_24h_all_regimes_zero_safety_violations() {
     };
     let engine = SimEngine::new(SimConfig::default());
 
-    println!("\n=== Phase 3 Disrupted + Stochastic Freight 24h Replay Summary ===");
+    println!("\n=== Disrupted + Stochastic Freight 24h Replay Summary ===");
     println!(
         "{:<10} | {:>10} | {:>9} | {:>9} | {:>9} | {:>8} | {:>8} | {:>5}",
         "Regime", "Completed", "PassDone", "FrtDone", "Overtakes", "p50 Dly", "p90 Dly", "SPADs"

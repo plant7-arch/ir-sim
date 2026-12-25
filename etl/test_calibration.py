@@ -1,4 +1,4 @@
-"""Phase 3 Python calibration authenticity tests for hwh_bwn_delay_profile.json."""
+"""Python calibration authenticity tests for hwh_bwn_delay_profile.json."""
 
 import json
 from pathlib import Path

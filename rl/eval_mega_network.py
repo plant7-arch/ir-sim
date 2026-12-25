@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 8 Cross-Zone Cascade Benchmark on the Unified Greater Kolkata Mega-Network (2,394 km, 34 Corridors, 3 Divisions, 2 Zones)."""
+"""Cross-Zone Cascade Benchmark on the Unified Greater Kolkata Mega-Network (2,394 km, 34 Corridors, 3 Divisions, 2 Zones)."""
 
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ def export_mega_trace(policy_fn, seed: int = 6000) -> tuple[float, float, float]
     obs = env.reset(
         seeds=[seed],
         record_trace_env0=True,
-        trace_label="Zero-Shot Phase 5 GNN (Greater Kolkata Mega-Network, 2,394 km)",
+        trace_label="Zero-Shot Core-Trained GNN (Greater Kolkata Mega-Network, 2,394 km)",
     )
     while True:
         acts = policy_fn(obs)
@@ -121,7 +121,7 @@ def main() -> None:
     zeroshot_gnn = load_p5_zeroshot_policy()
     seeds = list(range(6000, 6005))
 
-    print("\n=== Phase 8: Greater Kolkata Mega-Network Benchmark (2,394 km, 34 Corridors, 3 Divisions, 2 Zones, Seeds 6000..6004) ===")
+    print("\n=== Unified Greater Kolkata Mega-Network Benchmark (2,394 km, 34 Corridors, 3 Divisions, 2 Zones, Seeds 6000..6004) ===")
     header = (
         f"{'Scenario':<22} | {'Policy':<22} | {'PWD':>10} | {'vs FCFS':>8} | {'vs Heur':>8} | "
         f"{'Exp p50/p90':>13} | {'EMU p50':>7} | {'Frt p50':>7} | {'Rert':>5} | {'Ovtk':>6} | {'Hndf':>6} | {'Comp':>6} | {'S/C/H':>5}"
@@ -140,7 +140,7 @@ def main() -> None:
         for name, r in [
             ("FCFS", r_fcfs),
             ("Heuristic-Priority", r_heur),
-            ("Zero-Shot Phase 5 GNN", r_gnn),
+            ("Zero-Shot Core-Trained GNN", r_gnn),
         ]:
             vs_fcfs = (r["pwd"] - r_fcfs["pwd"]) / max(r_fcfs["pwd"], 1e-6) * 100.0
             vs_heur = (r["pwd"] - r_heur["pwd"]) / max(r_heur["pwd"], 1e-6) * 100.0
@@ -154,7 +154,7 @@ def main() -> None:
 
     wall_s, th_s, size_mb = export_mega_trace(zeroshot_gnn, seed=6000)
     print(
-        f"[phase8] 1-thread Python GNN 24h replay: wall={wall_s:.2f}s ({th_s:.1f} train-hr/s) | "
+        f"[mega-net] 1-thread Python GNN 24h replay: wall={wall_s:.2f}s ({th_s:.1f} train-hr/s) | "
         f"Exported mega trace -> {MEGA_TRACE_OUT} ({size_mb:.2f} MiB)"
     )
 

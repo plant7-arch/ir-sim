@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5.1 Stress-Test Benchmark: 5 Policies x 3 Severe Disruption Scenarios on Held-Out Seeds 4000..4019."""
+"""Severe Disruption Stress-Test Benchmark: 5 Policies x 3 Severe Disruption Scenarios on Held-Out Seeds 4000..4019."""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def main() -> None:
     test_seeds = list(range(4000, 4020))
     scenarios = ("chord_outage_3h", "chord_severe_tsr_4h", "fog_compound_stress")
 
-    print("\n=== Phase 5.1: 20-Seed Severe Disruption Stress Benchmark (Seeds 4000..4019, +60 Freight) ===")
+    print("\n=== 20-Seed Severe Disruption Stress Benchmark (Seeds 4000..4019, +60 Freight) ===")
     header = (
         f"{'Scenario':<20} | {'Policy':<30} | {'PWD':>10} | {'vs FCFS':>8} | {'vs Heur':>8} | "
         f"{'vs Stat':>8} | {'Exp p50/p90':>13} | {'Frt p50':>7} | {'Rerout':>6} | {'Comp':>6} | {'S/C/H':>5}"

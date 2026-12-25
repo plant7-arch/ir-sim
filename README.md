@@ -9,7 +9,7 @@
 - **RDSO TC-27 Multi-Block Physics (`ir-physics`):** Continuous train length spanning multiple track circuits (`288 m` 12-car EMU, `597 m` 24-coach LHB + WAP-7, `380 m` 16-car Vande Bharat, `698 m` / `4,846 t` WAG-9H + 58 BOXN freight), rotational inertia, tail-to-head governing MPS, and grade-stall detection.
 - **IRSEM / MACLS Electronic Interlocking & Kavach ATP (`ir-interlocking`):** Hard-constrained 4-aspect MACLS cascading, 120 m signal / 180 m block overlaps, point/flank locking, sequential sub-route release, Absolute Block single-line directional tokens with 2-berth crossing anti-deadlock, and consist-specific Kavach continuous braking supervision.
 - **Unified Greater Kolkata Mega-Network (`2,393.71 km`, 34 Corridors, 3 Divisions, 2 Zones):** ER Howrah, ER Sealdah, SER Kharagpur, and the Andul–Calcutta Chord Link (`ACCL`) stitched into one connected `TrackGraph` with `576` unique stations, `5,776` track circuits, `2,190` signals, `108` single-line sections, quadruple-track Fast/Slow suburban trunks, and `3,013` daily trains (`2,813` uncapped real GTFS + `200` heavy freight).
-- **Zero-Shot Cross-Division & Cross-Zone GNN Transfer:** A single frozen `252 KiB` Hierarchical GNN+RL checkpoint (`rl/checkpoints/best_hierarchical_gnn.pt`, trained only on `240.45 km` of 3 Howrah corridors) transfers zero-shot with zero retraining to all 3 divisions and the full `2,394 km` Mega-Network—cutting Priority-Weighted Delay by **-2.41% vs. FCFS** and **-2.22% (-165,058 s) vs. Heuristic-Priority** under a 3-hour Dankuni Interchange outage, with **100.0% completion** and **0 SPADs / 0 collisions / 0 handoff violations**.
+- **Zero-Shot Transfer & Full-Episode Antithetic ES Fine-Tuning:** A frozen `252 KiB` Hierarchical GNN+RL checkpoint (`rl/checkpoints/best_hierarchical_gnn.pt`, trained only on `240.45 km` of 3 Howrah corridors) transfers zero-shot across all 3 divisions and the full `2,394 km` Mega-Network. Full-episode Antithetic Evolution Strategies fine-tuning across the 3 standalone divisions (`rl/checkpoints/best_multidiv_gnn.pt`, `252 KiB`, keeping the Mega-Network strictly held out) further improves the held-out `DKAE Outage 3h` cascade to **-2.50% vs. FCFS** and **-2.30% (-171,613 s) vs. Heuristic-Priority**, with **100.0% completion** and **0 SPADs / 0 collisions / 0 handoff violations**.
 - **High-Throughput Rust Simulation Engine:** Full 24-hour single-threaded replay of the `2,393.71 km`, `3,013`-train Mega-Network completes in **`25.48 s`** (`146.4 train-hours/sec`), and individual divisions in **`3.0–7.7 s`**.
 
 ---
@@ -72,34 +72,45 @@ flowchart LR
 
 ## Verified Benchmarks
 
-All RL results below use the **exact same frozen Phase 5 checkpoint** (`rl/checkpoints/best_hierarchical_gnn.pt`, trained only on `240.45 km` of 3 Howrah corridors) evaluated **zero-shot with zero retraining**.
+All results below compare **4 policies** on identical held-out seeds (`100.0%` completion and `0/0/0` SPAD / Collision / Handoff Violations across every seed):
+- **Core-Trained GNN** (`rl/checkpoints/best_hierarchical_gnn.pt`, `252 KiB`): Trained only on `240.45 km` (3 Howrah corridors), evaluated zero-shot.
+- **Multi-Div ES GNN** (`rl/checkpoints/best_multidiv_gnn.pt`, `252 KiB`): Fine-tuned from the Core-Trained GNN via full-episode Antithetic ES (`rl/train_multidiv_es.py`, `875` decision-head params) on the 3 standalone divisions (`0..1999` train seeds, `3000..3003` val seeds: `-0.569% → -0.641%`), with the `2,393.71 km` Mega-Network **strictly held out**. *(Note: truncated-rollout multi-division PPO plateaued at `-0.547%` due to 8,000–12,000-decision episode horizons; full-episode ES resolved credit assignment directly.)*
 
-### 1. Phase 7.1 — Uncapped 3-Division, 2-Zone Zero-Shot Transfer (10 Seeds `5000..5009`)
+### 1. Suite A — 3 Uncapped Divisions (10 Held-Out Seeds `5000..5009`, Normal + TSRs)
 
-| Division | Network & Traffic | Policy | PWD | vs FCFS | vs Heur | Exp p50 / p90 | Comp | SPAD / Coll / Viol |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| **ER Howrah** | `968.33 km`, 12 corr, 44 SL, `1,073` GTFS + `80` Frt = `1,153`/day | FCFS | 2,468,593 s | +0.00% | +1.14% | -247 s / 4,502 s | 99.3% | 0 / 0 / 0 |
-| | *(post-audit fix: 10/10 seeds `100.0%`)* | Heuristic-Priority | 2,440,677 s | -1.13% | +0.00% | -319 s / 4,077 s | 99.3% | 0 / 0 / 0 |
-| | | **Zero-Shot Phase 5 GNN** | **2,433,088 s** | **-1.44%** | **-0.31%** | **-337 s / 4,031 s** | **99.3%** | **0 / 0 / 0** |
-| **ER Sealdah** | `673.51 km`, 12 corr, 34 SL, `1,469` GTFS + `30` Frt = `1,499`/day | FCFS | 3,986,811 s | +0.00% | -0.08% | -781 s / 2,739 s | 100.0% | 0 / 0 / 0 |
-| | | Heuristic-Priority | 3,990,143 s | +0.08% | +0.00% | -769 s / 2,695 s | 100.0% | 0 / 0 / 0 |
-| | | **Zero-Shot Phase 5 GNN** | **3,984,038 s** | **-0.07%** | **-0.15%** | -751 s / **2,608 s** | **100.0%** | **0 / 0 / 0** |
-| **SER Kharagpur** | `729.87 km`, 9 corr, 30 SL, `429` GTFS + `90` Frt = `519`/day | FCFS | 516,885 s | +0.00% | +2.86% | -671 s / 3,255 s | 99.9% | 0 / 0 / 0 |
-| | *(post-audit fix: 10/10 seeds `100.0%`)* | Heuristic-Priority | 502,514 s | -2.78% | +0.00% | -728 s / 3,118 s | 99.9% | 0 / 0 / 0 |
-| | | **Zero-Shot Phase 5 GNN** | **501,501 s** | **-2.98%** | **-0.20%** | -727 s / 3,124 s | **99.9%** | **0 / 0 / 0** |
+| Division | Network & Traffic | Policy | PWD | vs FCFS | vs Heur | vs Core | Exp p50 / p90 | Comp | S/C/H |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **ER Howrah** | `968.33 km`, 12 corr, 44 SL, `1,153`/day | FCFS | 2,573,148 s | +0.00% | +1.46% | +1.45% | -247 s / 4,502 s | 100.0% | 0/0/0 |
+| | | Heuristic-Priority | 2,536,201 s | -1.44% | +0.00% | -0.00% | -319 s / 4,077 s | 100.0% | 0/0/0 |
+| | | Core-Trained GNN | 2,536,316 s | -1.43% | +0.00% | +0.00% | **-337 s / 4,031 s** | 100.0% | 0/0/0 |
+| | | **Multi-Div ES GNN** | 2,536,318 s | -1.43% | +0.00% | +0.00% | **-337 s / 4,031 s** | **100.0%** | **0/0/0** |
+| **ER Sealdah** | `673.51 km`, 12 corr, 34 SL, `1,499`/day | FCFS | 4,032,368 s | +0.00% | -0.65% | -0.35% | -781 s / 2,739 s | 100.0% | 0/0/0 |
+| | | Heuristic-Priority | 4,058,882 s | +0.66% | +0.00% | +0.31% | -765 s / 2,695 s | 100.0% | 0/0/0 |
+| | | Core-Trained GNN | 4,046,403 s | +0.35% | -0.31% | +0.00% | -751 s / **2,608 s** | 100.0% | 0/0/0 |
+| | | **Multi-Div ES GNN** | **4,046,342 s** | +0.35% | **-0.31%** | **-0.00%** | -751 s / **2,608 s** | **100.0%** | **0/0/0** |
+| **SER Kharagpur** | `729.87 km`, 9 corr, 30 SL, `519`/day | FCFS | 516,875 s | +0.00% | +3.10% | +2.76% | -656 s / 3,255 s | 100.0% | 0/0/0 |
+| | | Heuristic-Priority | 501,341 s | -3.01% | +0.00% | -0.33% | -732 s / 3,118 s | 100.0% | 0/0/0 |
+| | | Core-Trained GNN | 503,013 s | -2.68% | +0.33% | +0.00% | -730 s / 3,123 s | 100.0% | 0/0/0 |
+| | | **Multi-Div ES GNN** | **502,948 s** | **-2.69%** | +0.32% | **-0.01%** | -730 s / 3,123 s | **100.0%** | **0/0/0** |
 
-### 2. Phase 8 — Unified Greater Kolkata Mega-Network (`2,393.71 km`, 34 Corridors, 576 Stations, 3,013 Trains/Day, Seeds `6000..6004`)
+### 2. Suite B — Strictly Held-Out 2,393.71 km Greater Kolkata Mega-Network (`34` Corridors, `576` Stations, `3,013` Trains/Day, Seeds `6000..6004`)
 
 Includes 4 physical interchanges (`HWH` 23-platform complex, `BDC–NH` Sampreeti Bridge, `DKAE–DDJ` Vivekananda Setu, `ADL–DKAE` Andul–Calcutta Chord Link), `32` stitched cross-division GTFS through-trains, `40` cross-zone freight rakes/day (out of `200` total), and `649` audited section handoffs/day.
 
-| Scenario | Policy | PWD | vs FCFS | vs Heur | Exp p50 / p90 | Reroutes | Overtakes | Comp | SPAD / Coll / Viol |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Normal + TSRs** | FCFS | 6,720,077 s | +0.00% | +0.76% | -502 s / 4,069 s | 36.6 | 492.2 | 100.0% | 0 / 0 / 0 |
-| | Heuristic-Priority | 6,669,286 s | -0.76% | +0.00% | -588 s / 3,516 s | 36.6 | 849.6 | 100.0% | 0 / 0 / 0 |
-| | **Zero-Shot Phase 5 GNN** | **6,670,646 s** | **-0.74%** | +0.02% | **-594 s / 3,478 s** | 36.6 | 821.6 | **100.0%** | **0 / 0 / 0** |
-| **DKAE Outage 3h** | FCFS | 7,461,054 s | +0.00% | +0.20% | -474 s / 4,204 s | 38.0 | 493.0 | 100.0% | 0 / 0 / 0 |
-| *(Dankuni 3h peak blockage)* | Heuristic-Priority | 7,446,221 s | -0.20% | +0.00% | -573 s / 3,814 s | 38.0 | 854.4 | 100.0% | 0 / 0 / 0 |
-| | **Zero-Shot Phase 5 GNN** | **7,281,163 s** | **-2.41%** | **-2.22%** | **-591 s / 3,592 s** | **39.8** | 832.6 | **100.0%** | **0 / 0 / 0** |
+| Scenario | Policy | PWD | vs FCFS | vs Heur | vs Core | Exp p50 / p90 | Reroutes | Overtakes | Comp | S/C/H |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Mega: Normal + TSRs** | FCFS | 6,720,079 s | +0.00% | +0.76% | +0.74% | -502 s / 4,069 s | 36.6 | 492.2 | 100.0% | 0/0/0 |
+| | Heuristic-Priority | 6,669,289 s | -0.76% | +0.00% | -0.02% | -588 s / 3,516 s | 36.6 | 849.6 | 100.0% | 0/0/0 |
+| | Core-Trained GNN | 6,670,649 s | -0.74% | +0.02% | +0.00% | -594 s / 3,478 s | 36.6 | 821.6 | 100.0% | 0/0/0 |
+| | **Multi-Div ES GNN** | **6,669,552 s** | **-0.75%** | **+0.00%** | **-0.02%** | **-594 s / 3,474 s** | 36.6 | 821.6 | **100.0%** | **0/0/0** |
+| **Mega: DKAE Outage 3h** | FCFS | 7,461,057 s | +0.00% | +0.20% | +2.47% | -474 s / 4,204 s | 38.0 | 493.0 | 100.0% | 0/0/0 |
+| *(Dankuni 3h peak blockage)* | Heuristic-Priority | 7,446,223 s | -0.20% | +0.00% | +2.27% | -573 s / 3,814 s | 38.0 | 854.4 | 100.0% | 0/0/0 |
+| | Core-Trained GNN | 7,281,164 s | -2.41% | -2.22% | +0.00% | -591 s / **3,592 s** | 39.8 | 832.6 | 100.0% | 0/0/0 |
+| | **Multi-Div ES GNN** | **7,274,610 s** | **-2.50%** | **-2.30%** | **-0.09%** | **-591 s** / 3,647 s | **40.2** | 833.4 | **100.0%** | **0/0/0** |
+| **Mega: Winter Fog** | FCFS | 12,750,252 s | +0.00% | +0.65% | +0.43% | 163 s / 5,977 s | 38.4 | 556.6 | 100.0% | 0/0/0 |
+| *(75 km/h fog cap across 34 corr)* | Heuristic-Priority | 12,668,006 s | -0.65% | +0.00% | -0.22% | 41 s / 5,336 s | 38.4 | 935.6 | 100.0% | 0/0/0 |
+| | Core-Trained GNN | 12,695,445 s | -0.43% | +0.22% | +0.00% | **30 s / 5,259 s** | 38.4 | 923.6 | 100.0% | 0/0/0 |
+| | **Multi-Div ES GNN** | 12,697,334 s | -0.42% | +0.23% | +0.01% | **30 s / 5,259 s** | 38.4 | 923.2 | **100.0%** | **0/0/0** |
 
 - **Single-threaded 24h pure-Rust runtime:** `25.48 s` (`146.4 train-hr/s`) for the full `2,393.71 km` Mega-Network; `5.16 s` (ER Howrah), `6.18 s` (ER Sealdah + SER Kharagpur combined).
 

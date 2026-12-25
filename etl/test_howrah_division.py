@@ -1,4 +1,4 @@
-"""Phase 5 Mandatory ETL Exit-Gate Tests for the Multi-Corridor Howrah Division."""
+"""Mandatory ETL Exit-Gate Tests for the Multi-Corridor Howrah Division."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 2 Real-Data ETL Pipeline for Howrah (HWH) - Barddhaman (BWN) Chord Line.
+Real-Data ETL Pipeline for Howrah (HWH) - Barddhaman (BWN) Chord Line.
 
 Ingests:
   1. Geofabrik India Eastern Zone OSM (.osm.pbf) via pyosmium

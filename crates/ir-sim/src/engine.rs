@@ -131,12 +131,12 @@ impl SimEngine {
         Self { config }
     }
 
-    /// Runs an undisrupted replay on `world` (Phase 2 compatibility).
+    /// Runs an undisrupted replay on `world`.
     pub fn run(&self, world: &SimWorld) -> Result<SimMetrics, String> {
         self.run_scenario(world, &ScenarioConfig::default(), None, None)
     }
 
-    /// Runs an undisrupted replay with an optional opt-in `TraceRecorder` (Phase 2.5 compatibility).
+    /// Runs an undisrupted replay with an optional opt-in `TraceRecorder`.
     pub fn run_with_trace(
         &self,
         world: &SimWorld,

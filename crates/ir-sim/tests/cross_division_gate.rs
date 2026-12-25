@@ -91,7 +91,7 @@ fn sealdah_division_24h_replay_gate() {
     };
     let th_per_sec = summary.sim_train_hours / wall_s.max(1e-6);
     println!(
-        "[Phase 7 Sealdah] {:.2} km | {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
+        "[ER Sealdah] {:.2} km | {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
         total_km,
         summary.trains_completed,
         summary.trains_scheduled,
@@ -127,7 +127,7 @@ fn kharagpur_division_24h_replay_gate() {
     };
     let th_per_sec = summary.sim_train_hours / wall_s.max(1e-6);
     println!(
-        "[Phase 7 Kharagpur] {:.2} km | {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
+        "[SER Kharagpur] {:.2} km | {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
         total_km,
         summary.trains_completed,
         summary.trains_scheduled,

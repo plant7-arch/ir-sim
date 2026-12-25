@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 6A Generic YAML-Driven Automated Indian Railways Division ETL.
+Generic YAML-Driven Automated Indian Railways Division ETL.
 
 Builds any Indian Railways division from a declarative YAML config using:
   1. Cached Geofabrik OSM (.osm.pbf) rail ways + station/halt nodes
@@ -720,7 +720,7 @@ class AutoDivisionBuilder:
 
     def build_single_line(self, corr_id: str, section_id: str, corr_len: float, stations: List[dict], s_grid: np.ndarray, grade_grid: np.ndarray, mps_kmh: float, seg_m: float, crossing_codes: set[str]) -> Tuple[List[int], List[int]]:
         pfx = corr_id.upper()
-        # Station-to-station single-line crossing loops (Phase 7.1):
+        # Station-to-station single-line crossing loops:
         # Always include YAML crossing_stations, plus auto-select intermediate stations so
         # consecutive crossing blocks are ~4.5-8.0 km apart (short < 6 km spurs stay 1 block).
         if corr_len < 6_000.0 or len(stations) <= 2:
@@ -1139,7 +1139,7 @@ def extract_division_timetable(
     services: List[dict] = []
     seen_keys: set[Tuple[str, str, str]] = set()
     seen_trip_ids: set[str] = set()
-    # Physics-based duplicate filtering ONLY (Phase 7.1/8): global trip_id dedup + drop
+    # Physics-based duplicate filtering ONLY: global trip_id dedup + drop
     # same-corridor, same-direction, same-origin duplicate GTFS feed entries within < 90 s.
     kept_departures: Dict[Tuple[str, str, str], List[float]] = {}
     corr_stats: Dict[str, List[int]] = {cid: [0, 0, 0] for cid in all_ch_maps}  # [raw, dedup_dropped, kept]

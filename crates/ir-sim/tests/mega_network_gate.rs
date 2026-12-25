@@ -91,7 +91,7 @@ fn greater_kolkata_mega_24h_replay_gate() {
     }
 
     println!(
-        "[Phase 8 Mega-Network] {:.2} km | {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
+        "[Mega-Network] {:.2} km | {}/{} trains ({:.1}%) | {} freight | PWD={:.0}s | wall={:.2}s ({:.1} train-hr/s) | handoffs={} viol={} | SPAD={} Coll={}",
         total_km,
         summary.trains_completed,
         summary.trains_scheduled,

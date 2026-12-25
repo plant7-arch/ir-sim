@@ -1,4 +1,4 @@
-"""Phase 6B & Phase 7 Mandatory ETL Exit-Gate Tests across ER Howrah, ER Sealdah, and SER Kharagpur Divisions."""
+"""Mandatory ETL Exit-Gate Tests across ER Howrah, ER Sealdah, and SER Kharagpur Divisions."""
 
 from __future__ import annotations
 
@@ -181,7 +181,7 @@ def test_division_gtfs_timetable_integrity(
             prev_ch = st["chainage_m"]
 
 
-def test_phase7_1_no_artificial_caps_and_quadruple_trunks():
+def test_no_artificial_caps_and_quadruple_trunks():
     """Verify no artificial 32/110 per-corridor caps remain and quadruple trunks have 4 disjoint tracks."""
     quad_map = {
         "howrah_division_full": ("hwh_bdc_bwn_main", "she_tak_gogt", 50, 250),
@@ -215,7 +215,7 @@ def test_phase7_1_no_artificial_caps_and_quadruple_trunks():
             )
 
 
-def test_phase8_greater_kolkata_mega_network():
+def test_greater_kolkata_mega_network():
     """Verify the unified 34-corridor, 3-division, 2-zone Greater Kolkata Mega-Network."""
     mega_json = ROOT / "data" / "corridors" / "greater_kolkata_mega.json"
     assert mega_json.exists(), f"Missing {mega_json}"

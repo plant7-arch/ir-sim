@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 9 Head-to-Head Held-Out Benchmark (`FCFS` vs `Heuristic-Priority` vs `Phase 5 GNN` vs `Phase 9 Multi-Div PPO`).
+Multi-Division Head-to-Head Held-Out Benchmark (`FCFS` vs `Heuristic-Priority` vs `Core-Trained GNN` vs `Multi-Div ES GNN`).
 
 Suite A: 3 Uncapped Divisions (ER Howrah, ER Sealdah, SER Kharagpur), 10 held-out seeds 5000..5009.
 Suite B: Strictly Held-Out 2,393.71 km Greater Kolkata Mega-Network, 5 held-out seeds 6000..6004:
@@ -133,8 +133,8 @@ def main() -> None:
     policies = [
         ("FCFS", div_fcfs_policy),
         ("Heuristic-Priority", div_heuristic_priority_policy),
-        ("Phase 5 GNN", p5_gnn),
-        ("Phase 9 Multi-Div PPO", p9_gnn),
+        ("Core-Trained GNN", p5_gnn),
+        ("Multi-Div ES GNN", p9_gnn),
     ]
 
     header = (
@@ -163,7 +163,7 @@ def main() -> None:
         print_block(label, rows)
         print("-" * len(header))
 
-    print("\n[phase9] ALL Suite A & Suite B safety/completion assertions PASSED (100.0% completion, 0/0/0 S/C/H).")
+    print("\n[multidiv-eval] ALL Suite A & Suite B safety/completion assertions PASSED (100.0% completion, 0/0/0 S/C/H).")
 
 
 if __name__ == "__main__":

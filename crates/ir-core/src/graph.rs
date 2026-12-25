@@ -29,7 +29,7 @@ pub struct StationId(pub u32);
 pub enum Direction {
     Up,
     Down,
-    /// Bidirectional single-line track circuit (used in Phase 1 single-line crossing stations).
+    /// Bidirectional single-line track circuit (used in single-line crossing stations).
     Bidirectional,
 }
 

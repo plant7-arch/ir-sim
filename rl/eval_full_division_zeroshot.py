@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 6A Zero-Shot Cross-Scale GNN Benchmark on the Complete ~1,000 km Howrah Division (Seeds 5000..5009)."""
+"""Zero-Shot Cross-Scale GNN Benchmark on the Complete ~1,000 km Howrah Division (Seeds 5000..5009)."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def export_full_division_trace(policy_fn, seed: int = 5000) -> None:
         auto_reset=False,
         trace_interval_s=10.0,
     )
-    obs = env.reset(seeds=[seed], record_trace_env0=True, trace_label="Zero-Shot Phase 5 GNN (~1,000 km)")
+    obs = env.reset(seeds=[seed], record_trace_env0=True, trace_label="Zero-Shot Core-Trained GNN (~1,000 km)")
     while True:
         acts = policy_fn(obs)
         obs, _rew, term, _trunc, _infos = env.step(acts)
@@ -101,7 +101,7 @@ def export_full_division_trace(policy_fn, seed: int = 5000) -> None:
             break
     env.export_episode_trace(0, FULL_TRACE_OUT)
     size_mb = Path(FULL_TRACE_OUT).stat().st_size / (1024 * 1024)
-    print(f"[phase6a] Exported full ~1,000 km division trace -> {FULL_TRACE_OUT} ({size_mb:.2f} MiB)")
+    print(f"[full-div] Exported full ~1,000 km division trace -> {FULL_TRACE_OUT} ({size_mb:.2f} MiB)")
 
 
 def main() -> None:
@@ -109,7 +109,7 @@ def main() -> None:
     zeroshot_gnn = load_p5_zeroshot_policy()
     test_seeds = list(range(5000, 5010))
 
-    print("\n=== Phase 6A: 10-Seed Zero-Shot Cross-Scale GNN Benchmark (~1,000 km Howrah Division, Seeds 5000..5009, +80 Freight) ===")
+    print("\n=== 10-Seed Zero-Shot Cross-Scale GNN Benchmark (~1,000 km Howrah Division, Seeds 5000..5009, +80 Freight) ===")
     header = (
         f"{'Policy':<28} | {'PWD':>10} | {'vs FCFS':>8} | {'vs Heur':>8} | "
         f"{'Exp p50/p90':>13} | {'EMU p50':>7} | {'Frt p50':>7} | {'Ovtk':>6} | {'Comp':>6} | {'S/C/H':>5}"
@@ -124,7 +124,7 @@ def main() -> None:
     for pname, r in [
         ("FCFS", r_fcfs),
         ("Heuristic-Priority", r_heur),
-        ("Zero-Shot Phase 5 GNN", r_gnn),
+        ("Zero-Shot Core-Trained GNN", r_gnn),
     ]:
         d_fcfs = (r["pwd"] - r_fcfs["pwd"]) / max(1.0, r_fcfs["pwd"]) * 100.0
         d_heur = (r["pwd"] - r_heur["pwd"]) / max(1.0, r_heur["pwd"]) * 100.0

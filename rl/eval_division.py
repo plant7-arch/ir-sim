@@ -32,7 +32,7 @@ def div_fcfs_policy(obs: dict) -> np.ndarray:
 
 
 def div_heuristic_priority_policy(obs: dict) -> np.ndarray:
-    """Phase 3/4 priority overtaking heuristic, keeping trains on their scheduled corridor (Chord=0)."""
+    """Priority overtaking heuristic, keeping trains on their scheduled corridor (Chord=0)."""
     levels = obs["decision_level"]
     cm = obs["coord_mask"]
     local_acts = local_heuristic_policy(obs)
@@ -152,7 +152,7 @@ def main() -> None:
     hier_policy = load_hierarchical_policy()
     test_seeds = list(range(3000, 3020))
 
-    print("\n=== Phase 5: 20-Seed Held-Out Howrah Division Evaluation (Seeds 3000..3019, +40 Freight + Disruptions) ===")
+    print("\n=== 20-Seed Held-Out Howrah Division Evaluation (Seeds 3000..3019, +40 Freight + Disruptions) ===")
     header = (
         f"{'Regime':<9} | {'Policy':<23} | {'PrioW-Delay':>11} | {'vs Heur':>8} | "
         f"{'Exp p50/p90':>13} | {'EMU p50':>7} | {'Frt p50':>7} | {'Rerout':>6} | {'Comp':>6} | {'SPAD/Col':>8}"

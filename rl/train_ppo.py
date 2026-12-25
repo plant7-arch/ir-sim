@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train Masked PPO + Local GNN on HWH-BWN Chord via GIL-free Rayon IrVecEnv (Phase 4.1)."""
+"""Train Masked PPO + Local GNN on HWH-BWN Chord via GIL-free Rayon IrVecEnv."""
 
 from __future__ import annotations
 

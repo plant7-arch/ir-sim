@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 3 Real Historical Delay Calibration (`etl/calibrate_delays.py`).
+Real Historical Delay Calibration (`etl/calibrate_delays.py`).
 
 Streams real daily Parquet files from Hugging Face `pjay-in/indian-railways-delays`
 (CC BY 4.0, 2025-02-08_2026-02-07) across Normal, Monsoon, and WinterFog months,
