@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Multi-Division Head-to-Head Held-Out Benchmark (`FCFS` vs `Heuristic-Priority` vs `Multi-Div ES GNN` vs `Factored GNN + CMA-ES`).
+Multi-Division Head-to-Head Held-Out Benchmark (`FCFS` vs `Heuristic-Priority` vs `Multi-Div ES GNN` vs `Delay-Aware Factored GNN`).
 
 Suite A: 3 Uncapped Divisions (ER Howrah, ER Sealdah, SER Kharagpur), 10 held-out seeds 5000..5009.
 Suite B: Strictly Held-Out 2,393.71 km Greater Kolkata Mega-Network, 5 held-out seeds 6000..6004:
@@ -167,7 +167,7 @@ def main() -> None:
         ("FCFS", div_fcfs_policy),
         ("Heuristic-Priority", div_heuristic_priority_policy),
         ("Multi-Div ES GNN", multidiv_gnn),
-        ("Factored GNN + CMA-ES", factored_gnn),
+        ("Delay-Aware Factored GNN", factored_gnn),
     ]
 
     header = (

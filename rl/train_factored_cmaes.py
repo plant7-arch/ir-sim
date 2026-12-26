@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 """
-Full-Covariance CMA-ES Trainer for the 38-Parameter Context-Factored GNN Policy (`best_factored_gnn.pt`).
+Full-Covariance Hansen CMA-ES Trainer for the 26-Parameter Delay-Aware Factored GNN (`best_factored_gnn.pt`).
 
-Optimizes the 38 physics-structured gate parameters via dependency-free Hansen CMA-ES (lambda=12, mu=6,
-sigma_0=0.20) across 5 balanced division buckets under a strict minimax hinge objective against
-`min(FCFS, Heuristic-Priority)`:
+Warm-starts bit-for-bit at the verified H1_DelayAware baseline (asserted to 0.0s PWD parity before Gen 1)
+and optimizes 26 physics-structured delay/platoon/fog/GNN parameters via pure-NumPy Hansen CMA-ES
+(lambda=8, mu=4, sigma_0=0.08) across 5 balanced division buckets under a strict minimax hinge objective
+against `min(FCFS, Heuristic-Priority)`:
   1. ER Howrah (Normal + TSRs, 80 freight)
   2. ER Howrah (chord_outage_3h, 80 freight)
   3. ER Sealdah (Normal + TSRs, 30 freight)
   4. SER Kharagpur (Normal + TSRs, 90 freight)
   5. ER Howrah + SER Kharagpur (Winter Fog)
 
-Speed optimizations (zero quality compromise):
-  - Frozen GNN backbone skips PyTorch forward passes on ~70% of forced/no-faster-follower decisions.
-  - All 12 CMA-ES candidates run simultaneously across 12 Rayon CPU cores with Common Random Numbers.
-  - Baseline `min(FCFS, Heuristic-Priority)` PWDs are precomputed once in parallel (12 envs) and cached to disk.
-  - `greater_kolkata_mega.bin` is strictly held out (never touched during training).
+`data/corridors/greater_kolkata_mega.bin` is strictly held out (never touched during training).
 """
 
 from __future__ import annotations
@@ -59,8 +56,8 @@ class HansenCMAES:
     def __init__(
         self,
         mean: np.ndarray,
-        sigma: float = 0.20,
-        popsize: int = 12,
+        sigma: float = 0.08,
+        popsize: int = 8,
         seed: int = 2026,
     ) -> None:
         self.n = int(mean.size)
@@ -70,12 +67,10 @@ class HansenCMAES:
         self.mu = self.lam // 2
         self.rng = np.random.default_rng(seed)
 
-        # Log-linear recombination weights
         raw_w = np.log(self.mu + 0.5) - np.log(np.arange(1, self.mu + 1, dtype=np.float64))
         self.weights = raw_w / np.sum(raw_w)
         self.mueff = float(1.0 / np.sum(self.weights ** 2))
 
-        # Adaptation constants (Hansen 2016 tutorial)
         n = self.n
         self.cc = (4.0 + self.mueff / n) / (n + 4.0 + 2.0 * self.mueff / n)
         self.cs = (self.mueff + 2.0) / (n + self.mueff + 5.0)
@@ -96,9 +91,7 @@ class HansenCMAES:
         self.gen = 0
 
     def ask(self) -> tuple[np.ndarray, np.ndarray]:
-        """Returns `(candidates [lam, n] float32, z [lam, n] float64)`."""
         z = self.rng.standard_normal((self.lam, self.n))
-        # Antithetic pairing on first half/second half lowers variance at small lambda=12
         half = self.lam // 2
         z[half : 2 * half] = -z[:half]
         y = (z * self.D[None, :]) @ self.B.T
@@ -106,7 +99,6 @@ class HansenCMAES:
         return x.astype(np.float32), z
 
     def tell(self, candidates: np.ndarray, losses: np.ndarray) -> None:
-        """Updates mean, step-size sigma, and full covariance C from candidate losses (lower is better)."""
         self.gen += 1
         order = np.argsort(losses)
         x_sel = candidates[order[: self.mu]].astype(np.float64)
@@ -136,9 +128,8 @@ class HansenCMAES:
         self.C = 0.5 * (self.C + self.C.T)
 
         self.sigma *= float(np.exp((self.cs / self.damps) * (norm_ps / self.chiN - 1.0)))
-        self.sigma = float(np.clip(self.sigma, 1e-4, 2.0))
+        self.sigma = float(np.clip(self.sigma, 1e-4, 1.0))
 
-        # Eigendecomposition of symmetric C (n=38 takes <0.1 ms)
         eigvals, eigvecs = np.linalg.eigh(self.C)
         eigvals = np.maximum(eigvals, 1e-12)
         self.D = np.sqrt(eigvals)
@@ -148,9 +139,9 @@ class HansenCMAES:
 
 def minimax_loss(deltas: list[float] | np.ndarray) -> float:
     d = np.asarray(deltas, dtype=np.float64)
-    hinge = d + 5.0 * np.maximum(0.0, d)
+    hinge = d + 6.0 * np.maximum(0.0, d)
     worst = float(np.max(np.maximum(0.0, d)))
-    return float(np.mean(hinge) + 2.0 * worst)
+    return float(np.mean(hinge) + 3.0 * worst)
 
 
 @torch.no_grad()
@@ -180,13 +171,74 @@ def eval_policy_seeds(
     done = np.zeros(len(seeds), dtype=bool)
     summaries = [None] * len(seeds)
     while not done.all():
-        acts = policy_fn(obs)
+        try:
+            acts = policy_fn(obs, ~done)
+        except TypeError:
+            acts = policy_fn(obs)
         obs, _rew, term, _trunc, infos = env.step(acts)
         for i in range(len(seeds)):
             if term[i] and not done[i] and infos[i] is not None:
                 done[i] = True
                 summaries[i] = infos[i]
     return summaries
+
+
+@torch.no_grad()
+def verify_gen0_h1_parity(policy: FactoredGnnPolicy) -> None:
+    """Asserts that theta_init matches H1_DelayAware to exact 0.0 s PWD before Gen 1."""
+    test_bin = str(ROOT / "data" / "corridors" / "kharagpur_division.bin")
+    env = ir_py.IrDivisionVecEnv(
+        test_bin,
+        DELAY_PROFILE,
+        num_envs=1,
+        regime="normal",
+        enable_freight=True,
+        freight_per_day=90,
+        enable_tsrs=True,
+        enable_disruptions=False,
+        base_seed=5000,
+        auto_reset=False,
+    )
+
+    # 1. Run FactoredGnnPolicy at default_init_theta()
+    policy.set_theta(default_init_theta())
+    obs = env.reset(seeds=[5000])
+    while True:
+        acts = policy.act_batch(obs)
+        obs, _, term, _, infos = env.step(acts)
+        if term[0] and infos[0] is not None:
+            pwd_factored = float(infos[0]["priority_weighted_delay_s"])
+            break
+
+    # 2. Run explicit H1_DelayAware reference on exact same seed
+    obs = env.reset(seeds=[5000])
+    while True:
+        lv = obs["decision_level"][0]
+        if lv == 1:
+            cf = torch.as_tensor(obs["coord_feats"], dtype=torch.float32, device=policy.device)
+            cm = torch.as_tensor(obs["coord_mask"], dtype=torch.bool, device=policy.device)
+            a, _, _, _ = policy.backbone.coordinator.get_action_and_value(cf, cm, deterministic=True)
+            act = int(a[0].item())
+        else:
+            m = obs["action_mask"][0]
+            ff = obs["focal_feats"][0]
+            prio, fdel, gap, fprio, hnorm, fastdel = (
+                float(ff[0]), float(ff[2]), float(ff[3]), float(ff[4]), float(ff[6]), float(ff[11])
+            )
+            suppress = (prio >= 0.25) and (fastdel < -0.05) and (fdel > -0.10)
+            faster_close = (fprio > prio + 0.05) and (gap < 0.45) and (not suppress)
+            if m[0] or m[1]:
+                act = 1 if (faster_close and m[1]) else (0 if m[0] else (1 if m[1] else 2))
+            else:
+                act = 4 if ((not suppress) and fprio > prio + 0.05 and gap < 0.25 and hnorm < 0.6 and m[4]) else (3 if m[3] else 4)
+        obs, _, term, _, infos = env.step(np.array([act], dtype=np.int64))
+        if term[0] and infos[0] is not None:
+            pwd_h1 = float(infos[0]["priority_weighted_delay_s"])
+            break
+
+    diff = abs(pwd_factored - pwd_h1)
+    assert diff == 0.0, f"Gen-0 parity FAILED: factored={pwd_factored} vs H1={pwd_h1} (diff={diff})"
+    print(f"[cma-es] Gen-0 H1_DelayAware parity PASSED (KGP seed 5000: {pwd_factored:.1f}s == {pwd_h1:.1f}s, diff=0.0s)", flush=True)
 
 
 def load_or_compute_baselines() -> tuple[dict[str, float], dict[str, dict[int, float]]]:
@@ -201,7 +253,7 @@ def load_or_compute_baselines() -> tuple[dict[str, float], dict[str, dict[int, f
 
     t0 = time.perf_counter()
     print(
-        f"[cma-es] Precomputing parallel FCFS & Heuristic baselines across {len(all_seeds)} seeds (12 Rayon threads) ...",
+        f"[cma-es] Precomputing parallel FCFS & Heuristic baselines across {len(all_seeds)} seeds ...",
         flush=True,
     )
     val_best: dict[str, float] = {}
@@ -323,11 +375,11 @@ def run_validation(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--generations", type=int, default=24)
+    parser.add_argument("--generations", type=int, default=28)
     parser.add_argument("--popsize", type=int, default=8)
-    parser.add_argument("--sigma", type=float, default=0.20)
+    parser.add_argument("--sigma", type=float, default=0.08)
     parser.add_argument("--val-every", type=int, default=4)
-    parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--seed", type=int, default=2028)
     args = parser.parse_args()
 
     torch.set_num_threads(1)
@@ -342,14 +394,14 @@ def main() -> None:
         device=device,
     )
     print(
-        f"[cma-es] Context-Factored GNN ({N_FACTORED_PARAMS} params) | gens={args.generations} | "
+        f"[cma-es] Delay-Aware Factored GNN ({N_FACTORED_PARAMS} params) | gens={args.generations} | "
         f"lambda={args.popsize} (mu={args.popsize//2}) | sigma0={args.sigma} | val_every={args.val_every}",
         flush=True,
     )
 
+    verify_gen0_h1_parity(policy)
     val_best, train_best = load_or_compute_baselines()
 
-    # Persistent training (lambda=12) & validation (4-env) VecEnvs
     train_envs = {}
     val_envs = {}
     for name, bpath, frt, reg, preset, disr in CORE_BUCKETS + FOG_BUCKETS:
@@ -383,7 +435,7 @@ def main() -> None:
     init_theta = default_init_theta()
     base_loss, base_mean, base_buckets, base_safe = run_validation(policy, init_theta, val_envs, val_best)
     print(
-        f"[cma-es] Gen 00 (Physics-structured init): VAL_loss={base_loss*100:+.3f}% mean={base_mean*100:+.3f}% "
+        f"[cma-es] Gen 00 (H1_DelayAware init): VAL_loss={base_loss*100:+.3f}% mean={base_mean*100:+.3f}% "
         f"(safe={base_safe}) | "
         + " | ".join(f"{k}={v['vs_best_base']*100:+.2f}%" for k, v in base_buckets.items()),
         flush=True,
@@ -452,7 +504,6 @@ def main() -> None:
         }
 
         if gen % args.val_every == 0 or gen == args.generations:
-            # Validate CMA-ES mean (fast single pass; also check best_cand only on final gen)
             v_theta = es.mean.astype(np.float32)
             v_loss, v_mean, v_buckets, v_safe = run_validation(policy, v_theta, val_envs, val_best)
             src = "mean"
