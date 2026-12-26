@@ -941,6 +941,11 @@ impl DivisionRlEnv {
     }
 
     #[inline]
+    pub fn is_done(&self) -> bool {
+        self.episode_done
+    }
+
+    #[inline]
     pub fn is_action_legal(&self, action: usize) -> bool {
         match self.pending_decision {
             Some(PendingDecision::Coordinator { coord_mask, .. }) => {

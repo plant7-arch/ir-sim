@@ -1,0 +1,624 @@
+{
+  "n_params": 38,
+  "popsize": 8,
+  "sigma0": 0.2,
+  "base_val_loss": 0.021110640507975457,
+  "base_val_mean": -0.0029259765767137417,
+  "val_best_pwds": {
+    "howrah_normal": 2669407.5610617762,
+    "howrah_outage": 3013363.9231063835,
+    "sealdah_normal": 3966484.192287576,
+    "kharagpur_normal": 549374.75,
+    "howrah_fog": 4966057.064865817,
+    "kharagpur_fog": 1068500.9384803523
+  },
+  "generations": [
+    {
+      "gen": 1,
+      "train_seed": 101,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 103.17,
+      "sigma": 0.1877,
+      "tr_best_loss": 0.13460241420635854,
+      "tr_mean_loss": 0.4688014340531762,
+      "tr_best_delta": 0.010518456556005182
+    },
+    {
+      "gen": 2,
+      "train_seed": 202,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 100.54,
+      "sigma": 0.1793,
+      "tr_best_loss": 0.19599410323452787,
+      "tr_mean_loss": 0.8072623094630833,
+      "tr_best_delta": 0.017279786493204073
+    },
+    {
+      "gen": 3,
+      "train_seed": 303,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 102.17,
+      "sigma": 0.1727,
+      "tr_best_loss": 0.08786076709492355,
+      "tr_mean_loss": 0.3798648061901665,
+      "tr_best_delta": 0.004594972261980241
+    },
+    {
+      "gen": 4,
+      "train_seed": 404,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 85.47,
+      "sigma": 0.1671,
+      "tr_best_loss": 0.03349835348898782,
+      "tr_mean_loss": 0.14847546065803452,
+      "tr_best_delta": -0.0066195765115960245,
+      "val_loss": 0.016295588702995613,
+      "val_mean": -0.008280358950748072,
+      "val_safe": true,
+      "val_src": "mean",
+      "val_buckets": {
+        "howrah_normal": {
+          "pwd": 2635097.538729371,
+          "vs_best_base": -0.012853047557398146,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_outage": {
+          "pwd": 2898235.038729371,
+          "vs_best_base": -0.038206100330002525,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "sealdah_normal": {
+          "pwd": 3957852.5413051005,
+          "vs_best_base": -0.0021761465731437273,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_normal": {
+          "pwd": 552375.5863654315,
+          "vs_best_base": 0.0054622757333342075,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_fog": {
+          "pwd": 5012946.398219337,
+          "vs_best_base": 0.009441964266833568,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_fog": {
+          "pwd": 1072027.5083899847,
+          "vs_best_base": 0.003300483680106085,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        }
+      }
+    },
+    {
+      "gen": 5,
+      "train_seed": 505,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 98.68,
+      "sigma": 0.1625,
+      "tr_best_loss": 0.0373418700387968,
+      "tr_mean_loss": 0.20934982555379716,
+      "tr_best_delta": -0.0065248448960258405
+    },
+    {
+      "gen": 6,
+      "train_seed": 606,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 83.55,
+      "sigma": 0.1595,
+      "tr_best_loss": 0.10159600538220326,
+      "tr_mean_loss": 0.17482705840373997,
+      "tr_best_delta": 0.007444124627594799
+    },
+    {
+      "gen": 7,
+      "train_seed": 707,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 88.85,
+      "sigma": 0.1553,
+      "tr_best_loss": 0.0068782404789428445,
+      "tr_mean_loss": 0.07604949594269582,
+      "tr_best_delta": -0.002150478557438502
+    },
+    {
+      "gen": 8,
+      "train_seed": 808,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 78.83,
+      "sigma": 0.1509,
+      "tr_best_loss": 0.03357266055798819,
+      "tr_mean_loss": 0.10630034713823762,
+      "tr_best_delta": -0.006581152313299876,
+      "val_loss": 0.012051979176697257,
+      "val_mean": -0.00576604526610965,
+      "val_safe": true,
+      "val_src": "mean",
+      "val_buckets": {
+        "howrah_normal": {
+          "pwd": 2646551.8849438042,
+          "vs_best_base": -0.008562078137248174,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_outage": {
+          "pwd": 2930113.7599438042,
+          "vs_best_base": -0.027626986081641037,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "sealdah_normal": {
+          "pwd": 3963956.5415123887,
+          "vs_best_base": -0.0006372521993411552,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_normal": {
+          "pwd": 552072.7113654315,
+          "vs_best_base": 0.004910967177562397,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_fog": {
+          "pwd": 4997416.639307028,
+          "vs_best_base": 0.006314783344532047,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_fog": {
+          "pwd": 1068346.5,
+          "vs_best_base": -0.00014453752429261364,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        }
+      }
+    },
+    {
+      "gen": 9,
+      "train_seed": 101,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 99.95,
+      "sigma": 0.1477,
+      "tr_best_loss": 0.061624144852769194,
+      "tr_mean_loss": 0.16599070585894496,
+      "tr_best_delta": 0.0031763242473304837
+    },
+    {
+      "gen": 10,
+      "train_seed": 202,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 77.76,
+      "sigma": 0.1468,
+      "tr_best_loss": 0.1141125121903509,
+      "tr_mean_loss": 0.16551983628580874,
+      "tr_best_delta": 0.005196330087707871
+    },
+    {
+      "gen": 11,
+      "train_seed": 303,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 94.98,
+      "sigma": 0.146,
+      "tr_best_loss": -0.014472493272203384,
+      "tr_mean_loss": 0.07540236309604842,
+      "tr_best_delta": -0.014472493272203384
+    },
+    {
+      "gen": 12,
+      "train_seed": 404,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 77.49,
+      "sigma": 0.1455,
+      "tr_best_loss": 0.03989937448049675,
+      "tr_mean_loss": 0.07493254578055432,
+      "tr_best_delta": -0.0074678976121960155,
+      "val_loss": 0.009695581101324149,
+      "val_mean": -0.009728790143067118,
+      "val_safe": true,
+      "val_src": "mean",
+      "val_buckets": {
+        "howrah_normal": {
+          "pwd": 2641995.538729371,
+          "vs_best_base": -0.010268953580659625,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_outage": {
+          "pwd": 2885238.413729371,
+          "vs_best_base": -0.04251909581665525,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "sealdah_normal": {
+          "pwd": 3958710.7913051005,
+          "vs_best_base": -0.001959771073231543,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_normal": {
+          "pwd": 552931.8363654315,
+          "vs_best_base": 0.006474790414797089,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_fog": {
+          "pwd": 4969181.573904509,
+          "vs_best_base": 0.000629173003426982,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_fog": {
+          "pwd": 1067036.0083899847,
+          "vs_best_base": -0.0013710143225994917,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        }
+      }
+    },
+    {
+      "gen": 13,
+      "train_seed": 505,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 87.0,
+      "sigma": 0.1452,
+      "tr_best_loss": 0.06556559332825777,
+      "tr_mean_loss": 0.10438729626210634,
+      "tr_best_delta": -0.008276414680891558
+    },
+    {
+      "gen": 14,
+      "train_seed": 606,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 74.24,
+      "sigma": 0.1452,
+      "tr_best_loss": 0.10443820258280762,
+      "tr_mean_loss": 0.12255536953024257,
+      "tr_best_delta": 0.0018319863074000467
+    },
+    {
+      "gen": 15,
+      "train_seed": 707,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 86.85,
+      "sigma": 0.1445,
+      "tr_best_loss": -0.003668956763684857,
+      "tr_mean_loss": 0.08155963842157837,
+      "tr_best_delta": -0.003668956763684857
+    },
+    {
+      "gen": 16,
+      "train_seed": 808,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 76.97,
+      "sigma": 0.1447,
+      "tr_best_loss": 0.026357735964249306,
+      "tr_mean_loss": 0.07148684358065492,
+      "tr_best_delta": -0.005696989327610214,
+      "val_loss": 0.00924807826683063,
+      "val_mean": -0.01105956983001882,
+      "val_safe": true,
+      "val_src": "mean",
+      "val_buckets": {
+        "howrah_normal": {
+          "pwd": 2643535.663729371,
+          "vs_best_base": -0.00969199971926148,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_outage": {
+          "pwd": 2882254.721686825,
+          "vs_best_base": -0.043509249053596544,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "sealdah_normal": {
+          "pwd": 3955450.9163051005,
+          "vs_best_base": -0.002781626107051795,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_normal": {
+          "pwd": 553093.5863654315,
+          "vs_best_base": 0.00676921603228315,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_fog": {
+          "pwd": 4928706.534256127,
+          "vs_best_base": -0.0075211641996505724,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_fog": {
+          "pwd": 1063535.3833899847,
+          "vs_best_base": -0.0046472164052842975,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        }
+      }
+    },
+    {
+      "gen": 17,
+      "train_seed": 101,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 88.05,
+      "sigma": 0.1442,
+      "tr_best_loss": 0.04356395454717925,
+      "tr_mean_loss": 0.07414954815674937,
+      "tr_best_delta": -0.0006940548254816267
+    },
+    {
+      "gen": 18,
+      "train_seed": 202,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 68.12,
+      "sigma": 0.1431,
+      "tr_best_loss": 0.028608350940679962,
+      "tr_mean_loss": 0.0624010958226304,
+      "tr_best_delta": -0.006826474585351128
+    },
+    {
+      "gen": 19,
+      "train_seed": 303,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 76.93,
+      "sigma": 0.142,
+      "tr_best_loss": -0.011970031145105817,
+      "tr_mean_loss": 0.011042080729238042,
+      "tr_best_delta": -0.0130963465538745
+    },
+    {
+      "gen": 20,
+      "train_seed": 404,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 81.55,
+      "sigma": 0.1408,
+      "tr_best_loss": 0.022479265754396592,
+      "tr_mean_loss": 0.11174990838475828,
+      "tr_best_delta": -0.00994222137205962,
+      "val_loss": 0.009784402918999839,
+      "val_mean": -0.01008250780732587,
+      "val_safe": true,
+      "val_src": "mean",
+      "val_buckets": {
+        "howrah_normal": {
+          "pwd": 2644017.4288662113,
+          "vs_best_base": -0.009511523293005811,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_outage": {
+          "pwd": 2879931.3038662113,
+          "vs_best_base": -0.04428028696335511,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "sealdah_normal": {
+          "pwd": 3956145.0413051005,
+          "vs_best_base": -0.0026066285610261094,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_normal": {
+          "pwd": 553012.8763711825,
+          "vs_best_base": 0.006622303575441903,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_fog": {
+          "pwd": 4937054.034256127,
+          "vs_best_base": -0.005840253188970201,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_fog": {
+          "pwd": 1073381.2583899847,
+          "vs_best_base": 0.004567445599601763,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        }
+      }
+    },
+    {
+      "gen": 21,
+      "train_seed": 505,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 89.38,
+      "sigma": 0.1402,
+      "tr_best_loss": 0.02966726044737802,
+      "tr_mean_loss": 0.05911850885452673,
+      "tr_best_delta": -0.011454167009328123
+    },
+    {
+      "gen": 22,
+      "train_seed": 606,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 77.21,
+      "sigma": 0.1392,
+      "tr_best_loss": 0.07834893771995607,
+      "tr_mean_loss": 0.09662261713958453,
+      "tr_best_delta": -0.0036062012330637582
+    },
+    {
+      "gen": 23,
+      "train_seed": 707,
+      "fog_bucket": "howrah_fog",
+      "wall_s": 90.12,
+      "sigma": 0.138,
+      "tr_best_loss": -0.007186885123491434,
+      "tr_mean_loss": 0.02812220798217363,
+      "tr_best_delta": -0.007186885123491434
+    },
+    {
+      "gen": 24,
+      "train_seed": 808,
+      "fog_bucket": "kharagpur_fog",
+      "wall_s": 75.82,
+      "sigma": 0.1378,
+      "tr_best_loss": 0.0231027650836085,
+      "tr_mean_loss": 0.05197698337127913,
+      "tr_best_delta": -0.006240785122075022,
+      "val_loss": 0.0256882840392946,
+      "val_mean": -0.0058127397127095415,
+      "val_safe": true,
+      "val_src": "cand",
+      "val_buckets": {
+        "howrah_normal": {
+          "pwd": 2656895.9181006164,
+          "vs_best_base": -0.004687048595975063,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_outage": {
+          "pwd": 2904721.2994643757,
+          "vs_best_base": -0.0360536020256098,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "sealdah_normal": {
+          "pwd": 3955886.9163051005,
+          "vs_best_base": -0.0026717050840844637,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_normal": {
+          "pwd": 552546.0013711825,
+          "vs_best_base": 0.005772473837180361,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "howrah_fog": {
+          "pwd": 5023946.9008546565,
+          "vs_best_base": 0.011657102452245651,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        },
+        "kharagpur_fog": {
+          "pwd": 1074372.6333899847,
+          "vs_best_base": 0.00549526415763687,
+          "comp": 1.0,
+          "spads": 0,
+          "collisions": 0,
+          "handoff_viol": 0
+        }
+      }
+    }
+  ],
+  "total_wall_s": 2559.15,
+  "best_gen": 16,
+  "best_val_loss": 0.00924807826683063,
+  "best_theta": {
+    "w0_enter_bias": 0.6578,
+    "w1_enter_prio_diff": 0.0863,
+    "w2_enter_gap": -1.2349,
+    "w3_enter_platoon": -0.0508,
+    "w4_enter_catchup": -1.007,
+    "w5_enter_eff_spd": 0.4697,
+    "w6_enter_restart_cost": 0.019,
+    "w7_enter_delay": 0.0038,
+    "w8_enter_g0": 0.1449,
+    "w9_enter_g1": 0.5171,
+    "v0_hold_bias": 1.1149,
+    "v1_hold_prio_diff": -0.4223,
+    "v2_hold_gap": -0.4012,
+    "v3_hold_dur": 0.1442,
+    "v4_hold_platoon": 0.337,
+    "v5_hold_eff_spd": 0.5205,
+    "v6_hold_g1": 0.0354,
+    "u0_sl_bias": -0.2473,
+    "u1_sl_opp_prio": 0.9747,
+    "u2_sl_hold": -0.2523,
+    "u3_sl_platoon": 0.3426,
+    "u4_sl_eff_spd": 0.0857,
+    "u5_sl_delay": -0.6539,
+    "u6_sl_g0": 0.2746,
+    "q0_mrg_bias": 0.2552,
+    "q1_mrg_opp_prio": 1.2742,
+    "q2_mrg_hold": -0.863,
+    "q3_mrg_platoon": -0.4489,
+    "q4_mrg_eff_spd": -0.8239,
+    "q5_mrg_g0": -0.1354,
+    "r0_coord_bias": -0.1185,
+    "r1_coord_outage": 0.5315,
+    "r2_coord_hard": 0.505,
+    "r3_coord_rem": 0.4308,
+    "r4_coord_min_mps": 0.3148,
+    "r5_coord_merge_q": -0.1468,
+    "r6_main_hard": -0.1473,
+    "r7_main_min_mps": 0.4204
+  }
+}

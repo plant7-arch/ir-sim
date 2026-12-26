@@ -541,8 +541,13 @@ impl IrDivisionVecEnv {
             )));
         }
 
+        let auto_reset = self.auto_reset;
         let mut act_usize = Vec::with_capacity(n);
         for (i, &a) in act_slice.iter().enumerate() {
+            if !auto_reset && self.envs[i].is_done() {
+                act_usize.push(0);
+                continue;
+            }
             if a < 0 {
                 return Err(PyValueError::new_err(format!("env {i}: negative action {a}")));
             }
@@ -555,7 +560,6 @@ impl IrDivisionVecEnv {
             act_usize.push(au);
         }
 
-        let auto_reset = self.auto_reset;
         let base_next_seed = self.next_auto_seed;
 
         let results: Vec<Result<ir_sim::DivisionStepOutcome, String>> = py.allow_threads(|| {
@@ -563,6 +567,15 @@ impl IrDivisionVecEnv {
                 .par_iter_mut()
                 .enumerate()
                 .map(|(i, env)| {
+                    if !auto_reset && env.is_done() {
+                        return Ok(ir_sim::DivisionStepOutcome {
+                            obs: DivisionObservation::default(),
+                            reward: 0.0,
+                            terminated: true,
+                            truncated: false,
+                            terminal_info: None,
+                        });
+                    }
                     let mut outcome = env.step(act_usize[i])?;
                     if outcome.terminated && auto_reset {
                         outcome.obs = env.reset(base_next_seed + i as u64, false);

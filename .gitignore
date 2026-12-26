@@ -16,12 +16,12 @@ data/corridors/*.json
 data/corridors/*.bin
 viewer/data/*.json
 
-# RL logs & intermediate model checkpoints (keep only the ~252-255 KiB release checkpoints)
+# RL logs & intermediate model checkpoints (keep only the ~252-257 KiB release checkpoints)
 rl/logs/
 *.pt
 !rl/checkpoints/best_hierarchical_gnn.pt
 !rl/checkpoints/best_multidiv_gnn.pt
-!rl/checkpoints/best_lora_gnn.pt
+!rl/checkpoints/best_factored_gnn.pt
 
 # Editor / OS temp files
 *.swp
