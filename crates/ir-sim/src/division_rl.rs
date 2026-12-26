@@ -88,6 +88,8 @@ pub struct DivisionEpisodeSummary {
     pub decision_steps: usize,
     pub coord_decisions: usize,
     pub local_decisions: usize,
+    pub sl_token_decisions: usize,
+    pub merge_decisions: usize,
     pub sim_train_hours: f64,
 }
 
@@ -110,6 +112,20 @@ struct JunctionSpec {
     is_single_line: bool,
 }
 
+#[derive(Debug, Clone)]
+struct MergeSpec {
+    target_tc: CircuitId,
+    route_id: RouteId,
+    approach_circuit: Option<CircuitId>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LocalDecisionContext {
+    DoubleTrackOvertake,
+    SingleLineToken { opp_prio_diff: f32 },
+    ConvergingMerge { opp_prio_diff: f32 },
+}
+
 #[derive(Debug, Clone, Copy)]
 enum PendingDecision {
     Coordinator {
@@ -120,6 +136,20 @@ enum PendingDecision {
         active_idx: usize,
         junction_idx: usize,
         local_mask: [bool; N_ACTIONS],
+        context: LocalDecisionContext,
+    },
+    SingleLineTokenEntry {
+        active_idx: usize,
+        sl_idx: usize,
+        route_id: RouteId,
+        local_mask: [bool; N_ACTIONS],
+        opp_prio_diff: f32,
+    },
+    ConvergingMerge {
+        active_idx: usize,
+        merge_idx: usize,
+        local_mask: [bool; N_ACTIONS],
+        opp_prio_diff: f32,
     },
 }
 
@@ -173,10 +203,15 @@ pub struct DivisionRlEnv {
     junctions: Vec<JunctionSpec>,
     home_sig_to_junction: HashMap<SignalId, usize>,
     loop_sig_to_junction: HashMap<SignalId, usize>,
+    merge_specs: Vec<MergeSpec>,
+    merge_sig_to_spec: HashMap<SignalId, usize>,
+    junction_merge_target: HashMap<usize, (CircuitId, Option<CircuitId>)>,
     signal_routes: HashMap<SignalId, Vec<(RouteId, usize, bool)>>,
     circuit_stop_signals: HashMap<CircuitId, Vec<(SignalId, f64, TraversalDir)>>,
     base_mps: Vec<f64>,
     junction_subgraphs: Vec<(Vec<CircuitId>, [[f32; N_LOCAL]; N_LOCAL])>,
+    merge_subgraphs: Vec<(Vec<CircuitId>, [[f32; N_LOCAL]; N_LOCAL])>,
+    sl_subgraphs: Vec<(Vec<CircuitId>, [[f32; N_LOCAL]; N_LOCAL])>,
 
     // Episode mutable state
     current_seed: u64,
@@ -212,6 +247,8 @@ pub struct DivisionRlEnv {
     decision_steps: usize,
     coord_decisions: usize,
     local_decisions: usize,
+    sl_token_decisions: usize,
+    merge_decisions: usize,
     total_train_sim_s: f64,
     episode_done: bool,
     trace_interval_s: f64,
@@ -300,6 +337,68 @@ impl DivisionRlEnv {
             .map(|j| build_local_subgraph(&world.graph, j.home_app_circuit))
             .collect();
 
+        // Discover converging-junction merge signals: any target_tc shared as path_circuits[0]
+        // by >= 2 distinct non-loop-exit entry signals (e.g. MERGE_* branch + mainline peer).
+        let mut target_tc_entries: HashMap<CircuitId, Vec<(SignalId, RouteId, Option<CircuitId>)>> =
+            HashMap::new();
+        for (&sig_id, cands) in &signal_routes {
+            if loop_sig_to_junction.contains_key(&sig_id) {
+                continue;
+            }
+            for &(rid, _, is_div) in cands {
+                if is_div {
+                    continue;
+                }
+                let rdef = &world.ei.routes[rid.index()];
+                if rdef.single_line_section.is_some() {
+                    continue;
+                }
+                if let Some(&target_tc) = rdef.path_circuits.first() {
+                    target_tc_entries.entry(target_tc).or_default().push((
+                        sig_id,
+                        rid,
+                        rdef.approach_circuit,
+                    ));
+                }
+            }
+        }
+        let mut merge_specs = Vec::new();
+        let mut merge_sig_to_spec = HashMap::new();
+        let mut junction_merge_target = HashMap::new();
+        for (target_tc, entries) in &target_tc_entries {
+            let distinct_sigs: HashSet<SignalId> = entries.iter().map(|&(s, _, _)| s).collect();
+            if distinct_sigs.len() >= 2 {
+                for &(sig_id, rid, app_tc) in entries {
+                    if let Some(&j_idx) = home_sig_to_junction.get(&sig_id) {
+                        junction_merge_target.insert(j_idx, (*target_tc, app_tc));
+                    } else {
+                        merge_sig_to_spec.entry(sig_id).or_insert_with(|| {
+                            let m_idx = merge_specs.len();
+                            merge_specs.push(MergeSpec {
+                                target_tc: *target_tc,
+                                route_id: rid,
+                                approach_circuit: app_tc,
+                            });
+                            m_idx
+                        });
+                    }
+                }
+            }
+        }
+        let merge_subgraphs: Vec<_> = merge_specs
+            .iter()
+            .map(|m| build_local_subgraph(&world.graph, m.target_tc))
+            .collect();
+        let sl_subgraphs: Vec<_> = world
+            .ei
+            .single_line_sections
+            .iter()
+            .map(|sl| {
+                let center = sl.circuits.first().copied().unwrap_or(CircuitId(0));
+                build_local_subgraph(&world.graph, center)
+            })
+            .collect();
+
         let num_circuits = base_mps.len();
         let graph = world.graph.clone();
         let ei = world.ei.clone();
@@ -328,10 +427,15 @@ impl DivisionRlEnv {
             junctions,
             home_sig_to_junction,
             loop_sig_to_junction,
+            merge_specs,
+            merge_sig_to_spec,
+            junction_merge_target,
             signal_routes,
             circuit_stop_signals,
             base_mps,
             junction_subgraphs,
+            merge_subgraphs,
+            sl_subgraphs,
             current_seed: 0,
             graph,
             ei,
@@ -365,6 +469,8 @@ impl DivisionRlEnv {
             decision_steps: 0,
             coord_decisions: 0,
             local_decisions: 0,
+            sl_token_decisions: 0,
+            merge_decisions: 0,
             total_train_sim_s: 0.0,
             episode_done: false,
             trace_interval_s: 5.0,
@@ -813,6 +919,8 @@ impl DivisionRlEnv {
         self.decision_steps = 0;
         self.coord_decisions = 0;
         self.local_decisions = 0;
+        self.sl_token_decisions = 0;
+        self.merge_decisions = 0;
         self.total_train_sim_s = 0.0;
         self.episode_done = false;
         let label = dispatcher_label.unwrap_or("Hierarchical-GNN+RL");
@@ -838,7 +946,9 @@ impl DivisionRlEnv {
             Some(PendingDecision::Coordinator { coord_mask, .. }) => {
                 action < N_COORD_ACTIONS && coord_mask[action]
             }
-            Some(PendingDecision::LocalJunction { local_mask, .. }) => {
+            Some(PendingDecision::LocalJunction { local_mask, .. })
+            | Some(PendingDecision::SingleLineTokenEntry { local_mask, .. })
+            | Some(PendingDecision::ConvergingMerge { local_mask, .. }) => {
                 action < N_ACTIONS && local_mask[action]
             }
             None => false,
@@ -906,10 +1016,17 @@ impl DivisionRlEnv {
                 active_idx,
                 junction_idx,
                 local_mask,
+                context,
             } => {
                 self.local_decisions += 1;
+                match context {
+                    LocalDecisionContext::SingleLineToken { .. } => self.sl_token_decisions += 1,
+                    LocalDecisionContext::ConvergingMerge { .. } => self.merge_decisions += 1,
+                    LocalDecisionContext::DoubleTrackOvertake => {}
+                }
                 let occ = self.collect_occupied();
                 let j = &self.junctions[junction_idx];
+                let is_conflict_yield = !matches!(context, LocalDecisionContext::DoubleTrackOvertake);
 
                 match action {
                     0 => {
@@ -929,9 +1046,10 @@ impl DivisionRlEnv {
                         reward -= 0.05;
                     }
                     2 => {
-                        self.active[active_idx].hold_until_s = self.t + 60.0;
-                        self.active[active_idx].continuous_hold_s += 60.0;
-                        if local_mask[0] || local_mask[1] {
+                        let hold_dt = if is_conflict_yield { 30.0 } else { 60.0 };
+                        self.active[active_idx].hold_until_s = self.t + hold_dt;
+                        self.active[active_idx].continuous_hold_s += hold_dt;
+                        if !is_conflict_yield && (local_mask[0] || local_mask[1]) {
                             reward -= 2.0;
                         }
                     }
@@ -942,11 +1060,60 @@ impl DivisionRlEnv {
                         self.active[active_idx].continuous_hold_s = 0.0;
                     }
                     4 => {
-                        self.active[active_idx].hold_until_s = self.t + 60.0;
-                        self.active[active_idx].continuous_hold_s += 60.0;
-                        if self.active[active_idx].continuous_hold_s > 900.0 && local_mask[3] {
+                        let hold_dt = if is_conflict_yield { 30.0 } else { 60.0 };
+                        self.active[active_idx].hold_until_s = self.t + hold_dt;
+                        self.active[active_idx].continuous_hold_s += hold_dt;
+                        if !is_conflict_yield
+                            && self.active[active_idx].continuous_hold_s > 900.0
+                            && local_mask[3]
+                        {
                             reward -= 2.0;
                         }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            PendingDecision::SingleLineTokenEntry {
+                active_idx,
+                route_id,
+                ..
+            } => {
+                self.local_decisions += 1;
+                self.sl_token_decisions += 1;
+                let occ = self.collect_occupied();
+                match action {
+                    0 => {
+                        self.ei
+                            .set_route(route_id, &mut self.graph, &occ)
+                            .map_err(|e| format!("EI rejected SingleLine RouteMain: {e:?}"))?;
+                        self.active[active_idx].continuous_hold_s = 0.0;
+                    }
+                    2 => {
+                        self.active[active_idx].hold_until_s = self.t + 30.0;
+                        self.active[active_idx].continuous_hold_s += 30.0;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            PendingDecision::ConvergingMerge {
+                active_idx,
+                merge_idx,
+                ..
+            } => {
+                self.local_decisions += 1;
+                self.merge_decisions += 1;
+                let occ = self.collect_occupied();
+                let rid = self.merge_specs[merge_idx].route_id;
+                match action {
+                    0 => {
+                        self.ei
+                            .set_route(rid, &mut self.graph, &occ)
+                            .map_err(|e| format!("EI rejected Merge RouteMain: {e:?}"))?;
+                        self.active[active_idx].continuous_hold_s = 0.0;
+                    }
+                    2 => {
+                        self.active[active_idx].hold_until_s = self.t + 30.0;
+                        self.active[active_idx].continuous_hold_s += 30.0;
                     }
                     _ => unreachable!(),
                 }
@@ -1774,6 +1941,98 @@ impl DivisionRlEnv {
             .any(|c| self.blocked_circuits.contains(c))
     }
 
+    fn find_sl_opponent_prio_diff(
+        &self,
+        active_idx: usize,
+        sl_id: ir_interlocking::SingleLineSectionId,
+    ) -> Option<f32> {
+        let sl = &self.ei.single_line_sections[sl_id.index()];
+        let sl_c0 = *sl.circuits.first()?;
+        let focal = &self.active[active_idx];
+        let focal_svc = &self.services[focal.service_idx];
+        let focal_dir = focal_svc.direction;
+        let focal_w = priority_weight(focal_svc.priority);
+
+        let mut best_opp_w: Option<f64> = None;
+        for (oi, other) in self.active.iter().enumerate() {
+            if oi == active_idx || other.assigned_corridor != focal.assigned_corridor {
+                continue;
+            }
+            let osvc = &self.services[other.service_idx];
+            if osvc.direction == focal_dir {
+                continue;
+            }
+            let Some(pos_idx) = other.train.route().iter().position(|&c| c == sl_c0) else {
+                continue;
+            };
+            let mut sl_s = 0.0_f64;
+            for &c in &other.train.route()[..pos_idx] {
+                sl_s += self.graph.lengths[c.index()];
+            }
+            if sl_s >= other.train.head_s() - 50.0 {
+                let dist = (sl_s - other.train.head_s()).max(0.0);
+                let v_est = other
+                    .consist
+                    .max_speed_m_s
+                    .min(self.graph.mps[sl_c0.index()])
+                    .max(10.0);
+                if dist / v_est <= 300.0 {
+                    let ow = priority_weight(osvc.priority);
+                    best_opp_w = Some(best_opp_w.map_or(ow, |prev| prev.max(ow)));
+                }
+            }
+        }
+        best_opp_w.map(|ow| ((ow - focal_w) / 10.0).clamp(-1.0, 1.0) as f32)
+    }
+
+    fn find_merge_opponent_prio_diff(
+        &self,
+        active_idx: usize,
+        target_tc: CircuitId,
+        my_app_tc: Option<CircuitId>,
+    ) -> Option<f32> {
+        let focal = &self.active[active_idx];
+        let focal_svc = &self.services[focal.service_idx];
+        let focal_w = priority_weight(focal_svc.priority);
+
+        let mut best_opp_w: Option<f64> = None;
+        for (oi, other) in self.active.iter().enumerate() {
+            if oi == active_idx {
+                continue;
+            }
+            let Some(pos_idx) = other.train.route().iter().position(|&c| c == target_tc) else {
+                continue;
+            };
+            let other_prev = if pos_idx > 0 {
+                Some(other.train.route()[pos_idx - 1])
+            } else {
+                None
+            };
+            let different_branch =
+                other_prev != my_app_tc || other.assigned_corridor != focal.assigned_corridor;
+            if !different_branch {
+                continue;
+            }
+            let mut merge_s = 0.0_f64;
+            for &c in &other.train.route()[..pos_idx] {
+                merge_s += self.graph.lengths[c.index()];
+            }
+            if merge_s >= other.train.head_s() - 50.0 {
+                let dist = (merge_s - other.train.head_s()).max(0.0);
+                let v_est = other
+                    .consist
+                    .max_speed_m_s
+                    .min(self.graph.mps[target_tc.index()])
+                    .max(10.0);
+                if dist / v_est <= 240.0 {
+                    let ow = priority_weight(self.services[other.service_idx].priority);
+                    best_opp_w = Some(best_opp_w.map_or(ow, |prev| prev.max(ow)));
+                }
+            }
+        }
+        best_opp_w.map(|ow| ((ow - focal_w) / 10.0).clamp(-1.0, 1.0) as f32)
+    }
+
     fn auto_advance_and_find_decision(
         &mut self,
         occupied: &HashSet<CircuitId>,
@@ -1859,10 +2118,35 @@ impl DivisionRlEnv {
                                     .can_set_route(j.loop_in_route, &self.graph, occupied)
                                     .is_ok();
                             if can_main || can_loop {
+                                let (can_hold_merge, ctx) = if can_main
+                                    && self.active[idx].continuous_hold_s < 300.0
+                                {
+                                    if let Some(&(target_tc, app_tc)) =
+                                        self.junction_merge_target.get(&j_idx)
+                                    {
+                                        if let Some(diff) =
+                                            self.find_merge_opponent_prio_diff(idx, target_tc, app_tc)
+                                        {
+                                            (
+                                                true,
+                                                LocalDecisionContext::ConvergingMerge {
+                                                    opp_prio_diff: diff,
+                                                },
+                                            )
+                                        } else {
+                                            (false, LocalDecisionContext::DoubleTrackOvertake)
+                                        }
+                                    } else {
+                                        (false, LocalDecisionContext::DoubleTrackOvertake)
+                                    }
+                                } else {
+                                    (false, LocalDecisionContext::DoubleTrackOvertake)
+                                };
                                 return Some(PendingDecision::LocalJunction {
                                     active_idx: idx,
                                     junction_idx: j_idx,
-                                    local_mask: [can_main, can_loop, false, false, false],
+                                    local_mask: [can_main, can_loop, can_hold_merge, false, false],
+                                    context: ctx,
                                 });
                             }
                         }
@@ -1890,12 +2174,40 @@ impl DivisionRlEnv {
                                     .can_set_route(j.loop_out_route, &self.graph, occupied)
                                     .is_ok();
                             if can_rel {
-                                let can_hold =
-                                    !j.is_single_line && self.active[idx].continuous_hold_s < 900.0;
+                                let (can_hold, ctx) = if j.is_single_line {
+                                    if self.active[idx].continuous_hold_s < 480.0 {
+                                        if let Some((sl_id, _)) =
+                                            self.ei.routes[j.loop_out_route.index()].single_line_section
+                                        {
+                                            if let Some(diff) =
+                                                self.find_sl_opponent_prio_diff(idx, sl_id)
+                                            {
+                                                (
+                                                    true,
+                                                    LocalDecisionContext::SingleLineToken {
+                                                        opp_prio_diff: diff,
+                                                    },
+                                                )
+                                            } else {
+                                                (false, LocalDecisionContext::DoubleTrackOvertake)
+                                            }
+                                        } else {
+                                            (false, LocalDecisionContext::DoubleTrackOvertake)
+                                        }
+                                    } else {
+                                        (false, LocalDecisionContext::DoubleTrackOvertake)
+                                    }
+                                } else {
+                                    (
+                                        self.active[idx].continuous_hold_s < 900.0,
+                                        LocalDecisionContext::DoubleTrackOvertake,
+                                    )
+                                };
                                 return Some(PendingDecision::LocalJunction {
                                     active_idx: idx,
                                     junction_idx: j_idx,
                                     local_mask: [false, false, false, true, can_hold],
+                                    context: ctx,
                                 });
                             }
                         }
@@ -1903,7 +2215,43 @@ impl DivisionRlEnv {
                     break;
                 }
 
-                // Auto-clear non-choice straight/single-line signals via direct O(1) route check
+                // Converging-junction merge ordering (DDJ, BLN, SRC, KGP, BDC, DKAE, BWN, etc.)
+                if let Some(&m_idx) = self.merge_sig_to_spec.get(&sig_id) {
+                    if k == next_sig_idx && (sig_s - head_s) <= 2_500.0 {
+                        let mspec = &self.merge_specs[m_idx];
+                        let rid = mspec.route_id;
+                        let already_cleared = self
+                            .ei
+                            .active_routes
+                            .get(&rid)
+                            .is_some_and(|ar| !ar.signal_passed);
+                        if !already_cleared
+                            && self.active[idx].hold_until_s <= self.t + 1e-6
+                            && !self.route_hits_outage(rid)
+                            && self.ei.can_set_route(rid, &self.graph, occupied).is_ok()
+                        {
+                            if self.active[idx].continuous_hold_s < 300.0 {
+                                if let Some(diff) = self.find_merge_opponent_prio_diff(
+                                    idx,
+                                    mspec.target_tc,
+                                    mspec.approach_circuit,
+                                ) {
+                                    return Some(PendingDecision::ConvergingMerge {
+                                        active_idx: idx,
+                                        merge_idx: m_idx,
+                                        local_mask: [true, false, true, false, false],
+                                        opp_prio_diff: diff,
+                                    });
+                                }
+                            }
+                            let _ = self.ei.set_route(rid, &mut self.graph, occupied);
+                            self.active[idx].continuous_hold_s = 0.0;
+                        }
+                    }
+                    break;
+                }
+
+                // Auto-clear non-choice straight signals, or expose Single-Line Token Priority
                 if let Some(cands) = self.signal_routes.get(&sig_id) {
                     let already_cleared = cands.iter().any(|&(rid, _, _)| {
                         self.ei
@@ -1913,6 +2261,33 @@ impl DivisionRlEnv {
                     });
                     if !already_cleared {
                         if let Some(&(rid, _, _)) = cands.first() {
+                            let sl_opt = self.ei.routes[rid.index()].single_line_section;
+                            if let Some((sl_id, _)) = sl_opt {
+                                if k == next_sig_idx
+                                    && (sig_s - head_s) <= 2_500.0
+                                    && self.active[idx].hold_until_s <= self.t + 1e-6
+                                    && !self.route_hits_outage(rid)
+                                    && self.receiving_station_has_free_berth(idx, rid, occupied)
+                                    && self.ei.can_set_route(rid, &self.graph, occupied).is_ok()
+                                {
+                                    if self.active[idx].continuous_hold_s < 480.0 {
+                                        if let Some(diff) =
+                                            self.find_sl_opponent_prio_diff(idx, sl_id)
+                                        {
+                                            return Some(PendingDecision::SingleLineTokenEntry {
+                                                active_idx: idx,
+                                                sl_idx: sl_id.index(),
+                                                route_id: rid,
+                                                local_mask: [true, false, true, false, false],
+                                                opp_prio_diff: diff,
+                                            });
+                                        }
+                                    }
+                                    let _ = self.ei.set_route(rid, &mut self.graph, occupied);
+                                    self.active[idx].continuous_hold_s = 0.0;
+                                }
+                                break;
+                            }
                             if !self.route_hits_outage(rid)
                                 && self.receiving_station_has_free_berth(idx, rid, occupied)
                                 && self.ei.can_set_route(rid, &self.graph, occupied).is_ok()
@@ -2041,143 +2416,257 @@ impl DivisionRlEnv {
                 active_idx,
                 junction_idx,
                 local_mask,
+                context,
             } => {
                 let (sub_circuits, adj_mask) = &self.junction_subgraphs[junction_idx];
-                let mut node_feats = [[0.0_f32; F_NODE]; N_LOCAL];
-                let focal = &self.active[active_idx];
-                let focal_svc = &self.services[focal.service_idx];
-                let focal_dir = focal_svc.direction;
-
-                let mut occ_by_cid: HashMap<CircuitId, usize> = HashMap::new();
-                for (i, a) in self.active.iter().enumerate() {
-                    for &cid in a.train.occupied_circuits() {
-                        occ_by_cid.insert(cid, i);
+                let loop_circuits = &self.junctions[junction_idx].loop_circuits;
+                let (opp_prio_diff, ctx_type) = match context {
+                    LocalDecisionContext::DoubleTrackOvertake => (0.0_f32, 0.0_f32),
+                    LocalDecisionContext::ConvergingMerge { opp_prio_diff } => {
+                        (opp_prio_diff, 0.5_f32)
                     }
-                }
-
-                let mut locked_cids: HashSet<CircuitId> = HashSet::new();
-                let mut overlap_cids: HashSet<CircuitId> = HashSet::new();
-                for ar in self.ei.active_routes.values() {
-                    let def = &self.ei.routes[ar.route_id.index()];
-                    for &c in &def.path_circuits[ar.released_up_to..] {
-                        locked_cids.insert(c);
+                    LocalDecisionContext::SingleLineToken { opp_prio_diff } => {
+                        (opp_prio_diff, 1.0_f32)
                     }
-                    if !ar.overlap_released {
-                        for &c in def
-                            .signal_overlap_circuits
-                            .iter()
-                            .chain(def.block_overlap_circuits.iter())
-                        {
-                            overlap_cids.insert(c);
-                        }
-                    }
-                }
-
-                for (n_idx, &cid) in sub_circuits.iter().enumerate().take(N_LOCAL) {
-                    let c_idx = cid.index();
-                    let f = &mut node_feats[n_idx];
-                    match self.graph.kinds[c_idx] {
-                        TrackKind::Main => f[0] = 1.0,
-                        TrackKind::Loop => f[1] = 1.0,
-                        TrackKind::SwitchZone => f[2] = 1.0,
-                        TrackKind::OverlapZone => f[3] = 1.0,
-                    }
-                    f[4] = (self.graph.lengths[c_idx] / 1_500.0).clamp(0.0, 2.0) as f32;
-                    f[5] = (self.graph.mps[c_idx] / (160.0 / 3.6)).clamp(0.0, 1.5) as f32;
-                    f[6] = if self.graph.mps[c_idx] < self.base_mps[c_idx] - 0.1 {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    f[7] = if occ_by_cid.contains_key(&cid) { 1.0 } else { 0.0 };
-                    f[8] = if locked_cids.contains(&cid) { 1.0 } else { 0.0 };
-                    f[9] = if overlap_cids.contains(&cid) { 1.0 } else { 0.0 };
-
-                    if let Some(&t_idx) = occ_by_cid.get(&cid) {
-                        let a = &self.active[t_idx];
-                        let svc = &self.services[a.service_idx];
-                        f[10] = priority_norm(svc.priority);
-                        f[11] = (a.train.speed() / a.consist.max_speed_m_s.max(1.0)).clamp(0.0, 1.0)
-                            as f32;
-                        f[12] = (a.last_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32;
-                        f[13] = if matches!(a.dwell, DwellState::Dwelling { .. }) {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                        f[14] = if a.last_kavach_braking { 1.0 } else { 0.0 };
-                        f[15] = if svc.direction == focal_dir { 1.0 } else { 0.0 };
-                    }
-                }
-
-                let mut best_gap_s = 900.0_f64;
-                let mut faster_prio = 0.0_f32;
-                let mut faster_delay_s = 0.0_f64;
-                let mut ahead_gap_s = 900.0_f64;
-                for (i, other) in self.active.iter().enumerate() {
-                    if i == active_idx || other.assigned_corridor != focal.assigned_corridor {
-                        continue;
-                    }
-                    let osvc = &self.services[other.service_idx];
-                    if osvc.direction != focal_dir {
-                        continue;
-                    }
-                    if osvc.priority < focal_svc.priority && other.train.head_s() < focal.train.head_s() {
-                        let dist = focal.train.head_s() - other.train.head_s();
-                        if dist <= 25_000.0 {
-                            let est_gap = dist / other.consist.max_speed_m_s.max(15.0);
-                            if est_gap < best_gap_s {
-                                best_gap_s = est_gap;
-                                faster_prio = priority_norm(osvc.priority);
-                                faster_delay_s = other.last_delay_s;
-                            }
-                        }
-                    } else if other.train.head_s() > focal.train.head_s() {
-                        let dist = other.train.head_s() - focal.train.head_s();
-                        if dist <= 25_000.0 {
-                            let est_gap = dist / focal.consist.max_speed_m_s.max(15.0);
-                            if est_gap < ahead_gap_s {
-                                ahead_gap_s = est_gap;
-                            }
-                        }
-                    }
-                }
-
-                let j = &self.junctions[junction_idx];
-                let loop_occ = j.loop_circuits.iter().any(|c| occ_by_cid.contains_key(c));
-                let tod_angle = TAU * (self.t.rem_euclid(86_400.0) / 86_400.0);
-                let regime_id = match self.active_regime {
-                    SeasonalRegime::Normal => 0.0,
-                    SeasonalRegime::Monsoon => 0.5,
-                    SeasonalRegime::WinterFog => 1.0,
                 };
-
-                let focal_feats = [
-                    priority_norm(focal_svc.priority),
-                    (focal.train.speed() / focal.consist.max_speed_m_s.max(1.0)).clamp(0.0, 1.0)
-                        as f32,
-                    (focal.last_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
-                    (best_gap_s / 900.0).clamp(0.0, 1.0) as f32,
-                    faster_prio,
-                    if loop_occ { 1.0 } else { 0.0 },
-                    (focal.continuous_hold_s / 1_200.0).clamp(0.0, 2.0) as f32,
-                    tod_angle.sin() as f32,
-                    tod_angle.cos() as f32,
-                    regime_id,
-                    (ahead_gap_s / 900.0).clamp(0.0, 1.0) as f32,
-                    (faster_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
-                ];
-
-                DivisionObservation {
-                    decision_level: 2,
-                    coord_feats: [0.0; F_COORD],
-                    coord_mask: [true, false],
-                    node_feats,
-                    adj_mask: *adj_mask,
-                    focal_feats,
+                self.build_local_obs(
+                    active_idx,
+                    sub_circuits,
+                    adj_mask,
+                    Some(loop_circuits.as_slice()),
                     local_mask,
+                    opp_prio_diff,
+                    ctx_type,
+                )
+            }
+            PendingDecision::SingleLineTokenEntry {
+                active_idx,
+                sl_idx,
+                local_mask,
+                opp_prio_diff,
+                ..
+            } => {
+                let (sub_circuits, adj_mask) = &self.sl_subgraphs[sl_idx];
+                self.build_local_obs(
+                    active_idx,
+                    sub_circuits,
+                    adj_mask,
+                    None,
+                    local_mask,
+                    opp_prio_diff,
+                    1.0_f32,
+                )
+            }
+            PendingDecision::ConvergingMerge {
+                active_idx,
+                merge_idx,
+                local_mask,
+                opp_prio_diff,
+            } => {
+                let (sub_circuits, adj_mask) = &self.merge_subgraphs[merge_idx];
+                self.build_local_obs(
+                    active_idx,
+                    sub_circuits,
+                    adj_mask,
+                    None,
+                    local_mask,
+                    opp_prio_diff,
+                    0.5_f32,
+                )
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_local_obs(
+        &self,
+        active_idx: usize,
+        sub_circuits: &[CircuitId],
+        adj_mask: &[[f32; N_LOCAL]; N_LOCAL],
+        loop_circuits: Option<&[CircuitId]>,
+        local_mask: [bool; N_ACTIONS],
+        opp_prio_diff: f32,
+        ctx_type: f32,
+    ) -> DivisionObservation {
+        let mut node_feats = [[0.0_f32; F_NODE]; N_LOCAL];
+        let focal = &self.active[active_idx];
+        let focal_svc = &self.services[focal.service_idx];
+        let focal_dir = focal_svc.direction;
+
+        let mut occ_by_cid: HashMap<CircuitId, usize> = HashMap::new();
+        for (i, a) in self.active.iter().enumerate() {
+            for &cid in a.train.occupied_circuits() {
+                occ_by_cid.insert(cid, i);
+            }
+        }
+
+        let mut locked_cids: HashSet<CircuitId> = HashSet::new();
+        let mut overlap_cids: HashSet<CircuitId> = HashSet::new();
+        for ar in self.ei.active_routes.values() {
+            let def = &self.ei.routes[ar.route_id.index()];
+            for &c in &def.path_circuits[ar.released_up_to..] {
+                locked_cids.insert(c);
+            }
+            if !ar.overlap_released {
+                for &c in def
+                    .signal_overlap_circuits
+                    .iter()
+                    .chain(def.block_overlap_circuits.iter())
+                {
+                    overlap_cids.insert(c);
                 }
             }
+        }
+
+        for (n_idx, &cid) in sub_circuits.iter().enumerate().take(N_LOCAL) {
+            let c_idx = cid.index();
+            let f = &mut node_feats[n_idx];
+            match self.graph.kinds[c_idx] {
+                TrackKind::Main => f[0] = 1.0,
+                TrackKind::Loop => f[1] = 1.0,
+                TrackKind::SwitchZone => f[2] = 1.0,
+                TrackKind::OverlapZone => f[3] = 1.0,
+            }
+            f[4] = (self.graph.lengths[c_idx] / 1_500.0).clamp(0.0, 2.0) as f32;
+            f[5] = (self.graph.mps[c_idx] / (160.0 / 3.6)).clamp(0.0, 1.5) as f32;
+            f[6] = if self.graph.mps[c_idx] < self.base_mps[c_idx] - 0.1 {
+                1.0
+            } else {
+                0.0
+            };
+            f[7] = if occ_by_cid.contains_key(&cid) { 1.0 } else { 0.0 };
+            f[8] = if locked_cids.contains(&cid) { 1.0 } else { 0.0 };
+            f[9] = if overlap_cids.contains(&cid) { 1.0 } else { 0.0 };
+
+            if let Some(&t_idx) = occ_by_cid.get(&cid) {
+                let a = &self.active[t_idx];
+                let svc = &self.services[a.service_idx];
+                f[10] = priority_norm(svc.priority);
+                f[11] = (a.train.speed() / a.consist.max_speed_m_s.max(1.0)).clamp(0.0, 1.0)
+                    as f32;
+                f[12] = (a.last_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32;
+                f[13] = if matches!(a.dwell, DwellState::Dwelling { .. }) {
+                    1.0
+                } else {
+                    0.0
+                };
+                f[14] = if a.last_kavach_braking { 1.0 } else { 0.0 };
+                f[15] = if svc.direction == focal_dir { 1.0 } else { 0.0 };
+            }
+        }
+
+        // Effective vs nominal speed on upcoming corridor circuits (captures fog & TSRs)
+        let route = focal.train.route();
+        let h_idx = focal.train.head_circuit_idx().min(route.len().saturating_sub(1));
+        let end_idx = (h_idx + 12).min(route.len());
+        let (mut cur_mps_sum, mut base_mps_sum, mut cnt) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for &cid in &route[h_idx..end_idx] {
+            let ci = cid.index();
+            cur_mps_sum += self.graph.mps[ci];
+            base_mps_sum += self.base_mps[ci];
+            cnt += 1.0;
+        }
+        let corridor_eff_mps = if cnt > 0.0 {
+            cur_mps_sum / cnt
+        } else {
+            focal.consist.max_speed_m_s
+        };
+        let corridor_nom_mps = if cnt > 0.0 {
+            base_mps_sum / cnt
+        } else {
+            focal.consist.max_speed_m_s
+        };
+        let v_focal_eff = focal.consist.max_speed_m_s.min(corridor_eff_mps).max(5.0);
+        let v_focal_nom = focal.consist.max_speed_m_s.min(corridor_nom_mps).max(5.0);
+        let eff_speed_ratio = (v_focal_eff / v_focal_nom).clamp(0.0, 1.0) as f32;
+
+        let mut best_gap_s = 900.0_f64;
+        let mut faster_prio = 0.0_f32;
+        let mut faster_delay_s = 0.0_f64;
+        let mut ahead_gap_s = 900.0_f64;
+        let mut platoon_w = 0.0_f64;
+        let mut best_catchup_s = 1_800.0_f64;
+
+        for (i, other) in self.active.iter().enumerate() {
+            if i == active_idx || other.assigned_corridor != focal.assigned_corridor {
+                continue;
+            }
+            let osvc = &self.services[other.service_idx];
+            if osvc.direction != focal_dir {
+                continue;
+            }
+            if other.train.head_s() < focal.train.head_s() {
+                let dist = focal.train.head_s() - other.train.head_s();
+                let v_other_eff = other.consist.max_speed_m_s.min(corridor_eff_mps).max(5.0);
+                if dist / v_other_eff <= 900.0 {
+                    platoon_w += priority_weight(osvc.priority);
+                }
+                if osvc.priority < focal_svc.priority && dist <= 25_000.0 {
+                    let est_gap = dist / other.consist.max_speed_m_s.max(15.0);
+                    if est_gap < best_gap_s {
+                        best_gap_s = est_gap;
+                        faster_prio = priority_norm(osvc.priority);
+                        faster_delay_s = other.last_delay_s;
+                    }
+                    let catchup_s = dist / (v_other_eff - v_focal_eff).max(1.0);
+                    if catchup_s < best_catchup_s {
+                        best_catchup_s = catchup_s;
+                    }
+                }
+            } else if other.train.head_s() > focal.train.head_s() {
+                let dist = other.train.head_s() - focal.train.head_s();
+                if dist <= 25_000.0 {
+                    let est_gap = dist / focal.consist.max_speed_m_s.max(15.0);
+                    if est_gap < ahead_gap_s {
+                        ahead_gap_s = est_gap;
+                    }
+                }
+            }
+        }
+
+        let loop_occ = loop_circuits
+            .is_some_and(|lcs| lcs.iter().any(|c| occ_by_cid.contains_key(c)));
+        let tod_angle = TAU * (self.t.rem_euclid(86_400.0) / 86_400.0);
+        let regime_id = match self.active_regime {
+            SeasonalRegime::Normal => 0.0,
+            SeasonalRegime::Monsoon => 0.5,
+            SeasonalRegime::WinterFog => 1.0,
+        };
+        let loop_restart_cost_norm = match focal_svc.priority {
+            TrainPriority::Freight => 240.0_f32 / 300.0,
+            TrainPriority::Premium | TrainPriority::Express => 120.0_f32 / 300.0,
+            TrainPriority::SuburbanEmu => 45.0_f32 / 300.0,
+        };
+
+        let focal_feats = [
+            priority_norm(focal_svc.priority),
+            (focal.train.speed() / focal.consist.max_speed_m_s.max(1.0)).clamp(0.0, 1.0) as f32,
+            (focal.last_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
+            (best_gap_s / 900.0).clamp(0.0, 1.0) as f32,
+            faster_prio,
+            if loop_occ { 1.0 } else { 0.0 },
+            (focal.continuous_hold_s / 1_200.0).clamp(0.0, 2.0) as f32,
+            tod_angle.sin() as f32,
+            tod_angle.cos() as f32,
+            regime_id,
+            (ahead_gap_s / 900.0).clamp(0.0, 1.0) as f32,
+            (faster_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
+            (platoon_w / 25.0).clamp(0.0, 2.0) as f32,
+            (best_catchup_s / 900.0).clamp(0.0, 2.0) as f32,
+            eff_speed_ratio,
+            loop_restart_cost_norm,
+            opp_prio_diff,
+            ctx_type,
+        ];
+
+        DivisionObservation {
+            decision_level: 2,
+            coord_feats: [0.0; F_COORD],
+            coord_mask: [true, false],
+            node_feats,
+            adj_mask: *adj_mask,
+            focal_feats,
+            local_mask,
         }
     }
 
@@ -2244,6 +2733,8 @@ impl DivisionRlEnv {
             decision_steps: self.decision_steps,
             coord_decisions: self.coord_decisions,
             local_decisions: self.local_decisions,
+            sl_token_decisions: self.sl_token_decisions,
+            merge_decisions: self.merge_decisions,
             sim_train_hours: self.total_train_sim_s / 3600.0,
         }
     }

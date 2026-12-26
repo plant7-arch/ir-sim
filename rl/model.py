@@ -46,7 +46,7 @@ class LocalGnnActorCritic(nn.Module):
     def __init__(
         self,
         node_dim: int = 16,
-        focal_dim: int = 12,
+        focal_dim: int = 18,
         action_dim: int = 5,
         gnn_dim: int = 64,
         mlp_dim: int = 128,
@@ -80,6 +80,19 @@ class LocalGnnActorCritic(nn.Module):
                     nn.init.zeros_(m.bias)
         nn.init.orthogonal_(self.actor_head.weight, gain=0.01)
         nn.init.orthogonal_(self.critic_head.weight, gain=1.0)
+
+    def load_state_dict_compat(self, state_dict: dict[str, torch.Tensor]) -> None:
+        """Loads a state_dict, zero-padding new focal feature columns if focal_dim expanded (e.g. 12 -> 18)."""
+        cur = self.state_dict()
+        adapted = {}
+        for k, v in state_dict.items():
+            if k in cur and cur[k].shape != v.shape and v.ndim == 2 and cur[k].shape[0] == v.shape[0] and cur[k].shape[1] > v.shape[1]:
+                padded = torch.zeros_like(cur[k])
+                padded[:, : v.shape[1]] = v
+                adapted[k] = padded
+            else:
+                adapted[k] = v
+        self.load_state_dict(adapted)
 
     def encode(
         self,

@@ -396,6 +396,8 @@ fn div_summary_to_pydict<'py>(
     d.set_item("decision_steps", s.decision_steps)?;
     d.set_item("coord_decisions", s.coord_decisions)?;
     d.set_item("local_decisions", s.local_decisions)?;
+    d.set_item("sl_token_decisions", s.sl_token_decisions)?;
+    d.set_item("merge_decisions", s.merge_decisions)?;
     d.set_item("sim_train_hours", s.sim_train_hours)?;
     Ok(d)
 }

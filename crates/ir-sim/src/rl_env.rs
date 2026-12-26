@@ -23,7 +23,7 @@ use crate::trace::{FrameTrainSample, TraceRecorder};
 
 pub const N_LOCAL: usize = 24;
 pub const F_NODE: usize = 16;
-pub const F_FOCAL: usize = 12;
+pub const F_FOCAL: usize = 18;
 pub const N_ACTIONS: usize = 5;
 
 /// Fixed-shape local k-hop graph observation for the focal junction decision event.
@@ -1198,11 +1198,39 @@ impl CorridorRlEnv {
             }
         }
 
-        // Focal features (12 dims)
+        // Focal features (18 dims)
         let mut best_gap_s = 900.0_f64;
         let mut faster_prio = 0.0_f32;
         let mut faster_delay_s = 0.0_f64;
         let mut ahead_gap_s = 900.0_f64;
+        let mut platoon_w = 0.0_f64;
+        let mut best_catchup_s = 1_800.0_f64;
+
+        // Effective vs nominal speed on upcoming corridor circuits (captures fog & TSRs)
+        let route = focal.train.route();
+        let h_idx = focal.train.head_circuit_idx().min(route.len().saturating_sub(1));
+        let end_idx = (h_idx + 12).min(route.len());
+        let (mut cur_mps_sum, mut base_mps_sum, mut cnt) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for &cid in &route[h_idx..end_idx] {
+            let ci = cid.index();
+            cur_mps_sum += self.graph.mps[ci];
+            base_mps_sum += self.base_mps[ci];
+            cnt += 1.0;
+        }
+        let corridor_eff_mps = if cnt > 0.0 {
+            cur_mps_sum / cnt
+        } else {
+            focal.consist.max_speed_m_s
+        };
+        let corridor_nom_mps = if cnt > 0.0 {
+            base_mps_sum / cnt
+        } else {
+            focal.consist.max_speed_m_s
+        };
+        let v_focal_eff = focal.consist.max_speed_m_s.min(corridor_eff_mps).max(5.0);
+        let v_focal_nom = focal.consist.max_speed_m_s.min(corridor_nom_mps).max(5.0);
+        let eff_speed_ratio = (v_focal_eff / v_focal_nom).clamp(0.0, 1.0) as f32;
+
         for (i, other) in self.active.iter().enumerate() {
             if i == dec.active_idx {
                 continue;
@@ -1211,14 +1239,22 @@ impl CorridorRlEnv {
             if osvc.direction != focal_dir {
                 continue;
             }
-            if osvc.priority < focal_svc.priority && other.train.head_s() < focal.train.head_s() {
+            if other.train.head_s() < focal.train.head_s() {
                 let dist = focal.train.head_s() - other.train.head_s();
-                if dist <= 25_000.0 {
+                let v_other_eff = other.consist.max_speed_m_s.min(corridor_eff_mps).max(5.0);
+                if dist / v_other_eff <= 900.0 {
+                    platoon_w += priority_weight(osvc.priority);
+                }
+                if osvc.priority < focal_svc.priority && dist <= 25_000.0 {
                     let est_gap = dist / other.consist.max_speed_m_s.max(15.0);
                     if est_gap < best_gap_s {
                         best_gap_s = est_gap;
                         faster_prio = priority_norm(osvc.priority);
                         faster_delay_s = other.last_delay_s;
+                    }
+                    let catchup_s = dist / (v_other_eff - v_focal_eff).max(1.0);
+                    if catchup_s < best_catchup_s {
+                        best_catchup_s = catchup_s;
                     }
                 }
             } else if other.train.head_s() > focal.train.head_s() {
@@ -1240,6 +1276,11 @@ impl CorridorRlEnv {
             SeasonalRegime::Monsoon => 0.5,
             SeasonalRegime::WinterFog => 1.0,
         };
+        let loop_restart_cost_norm = match focal_svc.priority {
+            TrainPriority::Freight => 240.0_f32 / 300.0,
+            TrainPriority::Premium | TrainPriority::Express => 120.0_f32 / 300.0,
+            TrainPriority::SuburbanEmu => 45.0_f32 / 300.0,
+        };
 
         let focal_feats = [
             priority_norm(focal_svc.priority),
@@ -1254,6 +1295,12 @@ impl CorridorRlEnv {
             regime_id,
             (ahead_gap_s / 900.0).clamp(0.0, 1.0) as f32,
             (faster_delay_s / 1_800.0).clamp(-1.0, 5.0) as f32,
+            (platoon_w / 25.0).clamp(0.0, 2.0) as f32,
+            (best_catchup_s / 900.0).clamp(0.0, 2.0) as f32,
+            eff_speed_ratio,
+            loop_restart_cost_norm,
+            0.0_f32,
+            0.0_f32,
         ];
 
         RlObservation {

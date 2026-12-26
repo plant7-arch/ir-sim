@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Multi-Division Head-to-Head Held-Out Benchmark (`FCFS` vs `Heuristic-Priority` vs `Core-Trained GNN` vs `Multi-Div ES GNN`).
+Multi-Division Head-to-Head Held-Out Benchmark (`FCFS` vs `Heuristic-Priority` vs `Multi-Div ES GNN` vs `LoRA-ES GNN (SL+Merge+Fog)`).
 
 Suite A: 3 Uncapped Divisions (ER Howrah, ER Sealdah, SER Kharagpur), 10 held-out seeds 5000..5009.
 Suite B: Strictly Held-Out 2,393.71 km Greater Kolkata Mega-Network, 5 held-out seeds 6000..6004:
@@ -21,8 +21,8 @@ from hierarchical_model import HierarchicalDivisionAgent
 
 ROOT = Path(__file__).resolve().parent.parent
 DELAY_PROFILE = str(ROOT / "data" / "corridors" / "hwh_bwn_delay_profile.json")
-P5_CKPT = ROOT / "rl" / "checkpoints" / "best_hierarchical_gnn.pt"
-P9_CKPT = ROOT / "rl" / "checkpoints" / "best_multidiv_gnn.pt"
+MULTIDIV_CKPT = ROOT / "rl" / "checkpoints" / "best_multidiv_gnn.pt"
+LORA_CKPT = ROOT / "rl" / "checkpoints" / "best_lora_gnn.pt"
 MEGA_BIN = str(ROOT / "data" / "corridors" / "greater_kolkata_mega.bin")
 
 SUITE_A = [
@@ -46,7 +46,7 @@ def load_gnn_policy(ckpt_path: Path):
         focal_dim=ir_py.F_FOCAL,
     ).to(device)
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    agent.load_state_dict(ckpt["agent_state_dict"])
+    agent.load_state_dict_compat(ckpt["agent_state_dict"])
     agent.eval()
 
     def policy_fn(obs: dict) -> np.ndarray:
@@ -98,6 +98,8 @@ def run_eval(
         "frt_p50": float(np.mean([s["freight_p50_delay_s"] for s in summaries])),
         "reroutes": float(np.mean([s["dynamic_reroutes"] for s in summaries])),
         "overtakes": float(np.mean([s["loop_overtakes"] for s in summaries])),
+        "sl_token": float(np.mean([s["sl_token_decisions"] for s in summaries])),
+        "merge": float(np.mean([s["merge_decisions"] for s in summaries])),
         "comp": float(np.mean([s["completion_rate"] for s in summaries])),
         "spads": int(sum(s["spads"] for s in summaries)),
         "collisions": int(sum(s["collisions"] for s in summaries)),
@@ -108,16 +110,16 @@ def run_eval(
 def print_block(title: str, rows: list[tuple[str, dict]]) -> None:
     r_fcfs = rows[0][1]
     r_heur = rows[1][1]
-    r_p5 = rows[2][1]
+    r_prev = rows[2][1]
     for pname, r in rows:
         vs_f = (r["pwd"] - r_fcfs["pwd"]) / max(r_fcfs["pwd"], 1e-6) * 100.0
         vs_h = (r["pwd"] - r_heur["pwd"]) / max(r_heur["pwd"], 1e-6) * 100.0
-        vs_p5 = (r["pwd"] - r_p5["pwd"]) / max(r_p5["pwd"], 1e-6) * 100.0
+        vs_prev = (r["pwd"] - r_prev["pwd"]) / max(r_prev["pwd"], 1e-6) * 100.0
         print(
-            f"{title:<31} | {pname:<21} | {r['pwd']:9.0f}s | {vs_f:+7.2f}% | {vs_h:+7.2f}% | {vs_p5:+7.2f}% | "
+            f"{title:<31} | {pname:<26} | {r['pwd']:9.0f}s | {vs_f:+7.2f}% | {vs_h:+7.2f}% | {vs_prev:+7.2f}% | "
             f"{r['exp_p50']:5.0f}s/{r['exp_p90']:5.0f}s | {r['emu_p50']:6.0f}s | {r['frt_p50']:6.0f}s | "
-            f"{r['reroutes']:5.1f} | {r['overtakes']:6.1f} | {r['comp']*100:5.1f}% | "
-            f"{r['spads']}/{r['collisions']}/{r['handoff_viol']}"
+            f"{r['reroutes']:5.1f} | {r['overtakes']:6.1f} | {r['sl_token']:5.0f}/{r['merge']:3.0f} | "
+            f"{r['comp']*100:5.1f}% | {r['spads']}/{r['collisions']}/{r['handoff_viol']}"
         )
         assert r["spads"] == 0, f"{title} {pname} SPADs={r['spads']}"
         assert r["collisions"] == 0, f"{title} {pname} Collisions={r['collisions']}"
@@ -127,19 +129,19 @@ def print_block(title: str, rows: list[tuple[str, dict]]) -> None:
 
 def main() -> None:
     torch.set_num_threads(1)
-    p5_gnn = load_gnn_policy(P5_CKPT)
-    p9_gnn = load_gnn_policy(P9_CKPT)
+    multidiv_gnn = load_gnn_policy(MULTIDIV_CKPT)
+    lora_gnn = load_gnn_policy(LORA_CKPT)
 
     policies = [
         ("FCFS", div_fcfs_policy),
         ("Heuristic-Priority", div_heuristic_priority_policy),
-        ("Core-Trained GNN", p5_gnn),
-        ("Multi-Div ES GNN", p9_gnn),
+        ("Multi-Div ES GNN", multidiv_gnn),
+        ("LoRA-ES GNN (SL+Merge+Fog)", lora_gnn),
     ]
 
     header = (
-        f"{'Suite / Scenario':<31} | {'Policy':<21} | {'PWD':>10} | {'vs FCFS':>8} | {'vs Heur':>8} | {'vs P5':>8} | "
-        f"{'Exp p50/p90':>13} | {'EMU p50':>7} | {'Frt p50':>7} | {'Rert':>5} | {'Ovtk':>6} | {'Comp':>6} | {'S/C/H':>5}"
+        f"{'Suite / Scenario':<31} | {'Policy':<26} | {'PWD':>10} | {'vs FCFS':>8} | {'vs Heur':>8} | {'vs Prev':>8} | "
+        f"{'Exp p50/p90':>13} | {'EMU p50':>7} | {'Frt p50':>7} | {'Rert':>5} | {'Ovtk':>6} | {'SL/Mrg':>9} | {'Comp':>6} | {'S/C/H':>5}"
     )
 
     print("\n=== SUITE A: 3 Uncapped Divisions (10 Held-Out Seeds 5000..5009, Normal + TSRs) ===")

@@ -69,13 +69,32 @@ class HierarchicalDivisionAgent(nn.Module):
         self,
         coord_dim: int = 20,
         node_dim: int = 16,
-        focal_dim: int = 12,
+        focal_dim: int = 18,
     ) -> None:
         super().__init__()
         self.coordinator = CoordinatorPolicy(coord_dim=coord_dim, hidden_dim=64, action_dim=2)
         self.local_gnn = LocalGnnActorCritic(
             node_dim=node_dim, focal_dim=focal_dim, action_dim=5
         )
+
+    def load_state_dict_compat(self, state_dict: dict[str, torch.Tensor]) -> None:
+        """Loads a checkpoint cleanly even when focal_dim expanded (e.g., 12 -> 18) by zero-padding new input columns."""
+        cur = self.state_dict()
+        adapted = {}
+        for k, v in state_dict.items():
+            if (
+                k in cur
+                and cur[k].shape != v.shape
+                and v.ndim == 2
+                and cur[k].shape[0] == v.shape[0]
+                and cur[k].shape[1] > v.shape[1]
+            ):
+                padded = torch.zeros_like(cur[k])
+                padded[:, : v.shape[1]] = v
+                adapted[k] = padded
+            else:
+                adapted[k] = v
+        self.load_state_dict(adapted)
 
     @torch.no_grad()
     def act_batch(self, obs: dict, device: torch.device, deterministic: bool = True):
