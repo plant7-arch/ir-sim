@@ -101,6 +101,42 @@ def test_division_vecenv_ffi_and_mask():
     assert np.isfinite(obs2["focal_feats"]).all()
 
 
+def test_checkpoint_compat_loading_12_and_18_dim():
+    """Gate: both legacy 12-dim and current 18-dim checkpoints load cleanly against F_FOCAL=18."""
+    from hierarchical_model import HierarchicalDivisionAgent
+
+    device = torch.device("cpu")
+    _ = load_hierarchical_policy(device)
+    ckpts = [
+        ROOT / "rl" / "checkpoints" / "best_hierarchical_gnn.pt",
+        ROOT / "rl" / "checkpoints" / "best_multidiv_gnn.pt",
+    ]
+    for ckpt_path in ckpts:
+        if not ckpt_path.exists():
+            continue
+        agent = HierarchicalDivisionAgent(
+            coord_dim=ir_py.F_COORD,
+            node_dim=ir_py.F_NODE,
+            focal_dim=ir_py.F_FOCAL,
+        ).to(device)
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        agent.load_state_dict_compat(ckpt["agent_state_dict"])
+        agent.eval()
+        nf = torch.zeros((2, ir_py.N_LOCAL, ir_py.F_NODE), dtype=torch.float32)
+        adj = torch.eye(ir_py.N_LOCAL, dtype=torch.float32).unsqueeze(0).repeat(2, 1, 1)
+        ff = torch.zeros((2, ir_py.F_FOCAL), dtype=torch.float32)
+        mask = torch.ones((2, ir_py.N_ACTIONS), dtype=torch.bool)
+        cf = torch.zeros((2, ir_py.F_COORD), dtype=torch.float32)
+        cm = torch.ones((2, ir_py.N_COORD_ACTIONS), dtype=torch.bool)
+        with torch.no_grad():
+            l_logits, l_val = agent.local_gnn(nf, adj, ff, mask)
+            c_logits, c_val = agent.coordinator(cf, cm)
+        assert l_logits.shape == (2, ir_py.N_ACTIONS) and torch.isfinite(l_logits).all()
+        assert l_val.shape == (2,) and torch.isfinite(l_val).all()
+        assert c_logits.shape == (2, ir_py.N_COORD_ACTIONS) and torch.isfinite(c_logits).all()
+        assert c_val.shape == (2,) and torch.isfinite(c_val).all()
+
+
 def test_hierarchical_rl_beats_heuristic_on_division():
     assert HIER_CKPT.exists(), f"Missing trained hierarchical checkpoint: {HIER_CKPT}"
     hier_policy = load_hierarchical_policy()

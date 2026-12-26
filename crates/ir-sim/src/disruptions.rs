@@ -71,14 +71,34 @@ pub fn generate_division_disruptions(
     terminal_platforms: &HashMap<String, Vec<CircuitId>>,
     rng: &mut ChaCha8Rng,
 ) -> Vec<DivisionDisruption> {
+    let is_full = corridor_routes.contains_key("hwh_bwn_chordUp");
     let mut out = Vec::new();
     // Inject 2 peak-hour 30-min severe TSRs / block failures (morning & evening)
     let windows = [(25_200.0, 39_600.0), (54_000.0, 72_000.0)];
     for (w_lo, w_hi) in windows {
         let on_chord = rng.gen_bool(0.55);
-        let corridor = if on_chord { "Chord" } else { "Main" };
-        let up_key = if on_chord { "ChordUp" } else { "MainUp" };
-        let dn_key = if on_chord { "ChordDown" } else { "MainDown" };
+        let corridor = if on_chord {
+            if is_full {
+                "hwh_bwn_chord"
+            } else {
+                "Chord"
+            }
+        } else if is_full {
+            "hwh_bdc_bwn_main"
+        } else {
+            "Main"
+        };
+        let (up_key, dn_key) = if on_chord {
+            if is_full {
+                ("hwh_bwn_chordUp", "hwh_bwn_chordDown")
+            } else {
+                ("ChordUp", "ChordDown")
+            }
+        } else if is_full {
+            ("hwh_bdc_bwn_mainUp", "hwh_bdc_bwn_mainDown")
+        } else {
+            ("MainUp", "MainDown")
+        };
         let mut cids = Vec::new();
         for key in [up_key, dn_key] {
             if let Some(route) = corridor_routes.get(key) {
@@ -173,8 +193,15 @@ pub fn generate_stress_preset_disruptions(
             }
         }
         StressPreset::ChordSevereTsr4h => {
+            let is_full = corridor_routes.contains_key("hwh_bwn_chordUp");
+            let chord_name = if is_full { "hwh_bwn_chord" } else { "Chord" };
+            let keys = if is_full {
+                ["hwh_bwn_chordUp", "hwh_bwn_chordDown"]
+            } else {
+                ["ChordUp", "ChordDown"]
+            };
             let mut cids = Vec::new();
-            for key in ["ChordUp", "ChordDown"] {
+            for key in keys {
                 if let Some(route) = corridor_routes.get(key) {
                     if route.len() > 20 {
                         let mid = rng.gen_range(route.len() / 3..(2 * route.len()) / 3);
@@ -190,7 +217,7 @@ pub fn generate_stress_preset_disruptions(
                 Vec::new()
             } else {
                 vec![DivisionDisruption::CorridorOutage {
-                    corridor: "Chord".to_string(),
+                    corridor: chord_name.to_string(),
                     circuit_ids: cids,
                     start_s,
                     end_s: start_s + 14_400.0, // 4 hours
@@ -199,11 +226,28 @@ pub fn generate_stress_preset_disruptions(
             }
         }
         StressPreset::FogCompoundStress => {
+            let is_full = corridor_routes.contains_key("hwh_bwn_chordUp");
             let mut out = Vec::new();
             let on_chord = rng.gen_bool(0.6);
-            let corridor = if on_chord { "Chord" } else { "Main" };
+            let corridor = if on_chord {
+                if is_full {
+                    "hwh_bwn_chord"
+                } else {
+                    "Chord"
+                }
+            } else if is_full {
+                "hwh_bdc_bwn_main"
+            } else {
+                "Main"
+            };
             let keys = if on_chord {
-                ["ChordUp", "ChordDown"]
+                if is_full {
+                    ["hwh_bwn_chordUp", "hwh_bwn_chordDown"]
+                } else {
+                    ["ChordUp", "ChordDown"]
+                }
+            } else if is_full {
+                ["hwh_bdc_bwn_mainUp", "hwh_bdc_bwn_mainDown"]
             } else {
                 ["MainUp", "MainDown"]
             };
@@ -456,4 +500,96 @@ pub fn generate_caution_orders(
 pub fn is_fog_window(t_s: f64) -> bool {
     let tod = t_s.rem_euclid(86_400.0);
     tod < 28_800.0 || tod >= 75_600.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    #[test]
+    fn full_division_stress_presets_emit_corridor_outages() {
+        let mut routes: HashMap<String, Vec<CircuitId>> = HashMap::new();
+        routes.insert(
+            "hwh_bwn_chordUp".to_string(),
+            (0..40).map(CircuitId).collect(),
+        );
+        routes.insert(
+            "hwh_bwn_chordDown".to_string(),
+            (40..80).map(CircuitId).collect(),
+        );
+        routes.insert(
+            "hwh_bdc_bwn_mainUp".to_string(),
+            (80..120).map(CircuitId).collect(),
+        );
+        routes.insert(
+            "hwh_bdc_bwn_mainDown".to_string(),
+            (120..160).map(CircuitId).collect(),
+        );
+        let mut plats: HashMap<String, Vec<CircuitId>> = HashMap::new();
+        plats.insert("HWH".to_string(), vec![CircuitId(200), CircuitId(201)]);
+
+        let mut rng_tsr = ChaCha8Rng::seed_from_u64(6000);
+        let tsr_events = generate_stress_preset_disruptions(
+            StressPreset::ChordSevereTsr4h,
+            &routes,
+            &plats,
+            &mut rng_tsr,
+        );
+        assert!(
+            tsr_events.iter().any(|e| matches!(
+                e,
+                DivisionDisruption::CorridorOutage {
+                    corridor,
+                    circuit_ids,
+                    speed_cap_m_s,
+                    ..
+                } if corridor == "hwh_bwn_chord" && !circuit_ids.is_empty() && *speed_cap_m_s > 0.0
+            )),
+            "ChordSevereTsr4h must emit a non-empty hwh_bwn_chord CorridorOutage"
+        );
+
+        let mut rng_fog = ChaCha8Rng::seed_from_u64(6000);
+        let fog_events = generate_stress_preset_disruptions(
+            StressPreset::FogCompoundStress,
+            &routes,
+            &plats,
+            &mut rng_fog,
+        );
+        assert!(
+            fog_events.iter().any(|e| matches!(
+                e,
+                DivisionDisruption::CorridorOutage {
+                    corridor,
+                    circuit_ids,
+                    speed_cap_m_s,
+                    ..
+                } if (corridor == "hwh_bwn_chord" || corridor == "hwh_bdc_bwn_main")
+                    && !circuit_ids.is_empty()
+                    && *speed_cap_m_s == 0.0
+            )),
+            "FogCompoundStress must emit a non-empty hard CorridorOutage on full/mega divisions"
+        );
+        assert!(
+            fog_events
+                .iter()
+                .any(|e| matches!(e, DivisionDisruption::TerminalPlatformOutage { terminal, .. } if terminal == "HWH")),
+            "FogCompoundStress must also emit HWH TerminalPlatformOutage"
+        );
+
+        let mut rng_base = ChaCha8Rng::seed_from_u64(6000);
+        let base_events = generate_division_disruptions(&routes, &plats, &mut rng_base);
+        assert!(
+            base_events.iter().any(|e| matches!(
+                e,
+                DivisionDisruption::CorridorOutage {
+                    corridor,
+                    circuit_ids,
+                    ..
+                } if (corridor == "hwh_bwn_chord" || corridor == "hwh_bdc_bwn_main")
+                    && !circuit_ids.is_empty()
+            )),
+            "generate_division_disruptions must emit non-empty CorridorOutage on full/mega divisions"
+        );
+    }
 }

@@ -250,7 +250,7 @@ def train(args: argparse.Namespace) -> None:
     best_mean_3reg_pwd = float("inf")
     if args.resume and CKPT_PATH.exists():
         ckpt = torch.load(CKPT_PATH, map_location=device, weights_only=False)
-        model.load_state_dict(ckpt["model_state_dict"])
+        model.load_state_dict_compat(ckpt["model_state_dict"])
         best_mean_3reg_pwd = float(ckpt.get("val_3reg_mean_pwd", float("inf")))
         print(f"[PPO-GNN 4.1] Resumed from {CKPT_PATH} (best_3reg_val={best_mean_3reg_pwd:.1f})")
 
@@ -454,7 +454,7 @@ def train(args: argparse.Namespace) -> None:
     if args.es_iters > 0:
         if CKPT_PATH.exists():
             ckpt = torch.load(CKPT_PATH, map_location=device, weights_only=False)
-            model.load_state_dict(ckpt["model_state_dict"])
+            model.load_state_dict_compat(ckpt["model_state_dict"])
             best_mean_3reg_pwd = float(ckpt.get("val_3reg_mean_pwd", best_mean_3reg_pwd))
         best_mean_3reg_pwd, global_step = es_finetune_actor_head(
             model,

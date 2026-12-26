@@ -89,7 +89,9 @@ pub struct DivisionEpisodeSummary {
     pub coord_decisions: usize,
     pub local_decisions: usize,
     pub sl_token_decisions: usize,
+    pub sl_yields: usize,
     pub merge_decisions: usize,
+    pub merge_yields: usize,
     pub sim_train_hours: f64,
 }
 
@@ -159,6 +161,7 @@ enum DwellState {
     Dwelling { depart_at_s: f64 },
 }
 
+#[derive(Clone)]
 struct DivActiveTrain {
     service_idx: usize,
     assigned_corridor: String,
@@ -248,11 +251,83 @@ pub struct DivisionRlEnv {
     coord_decisions: usize,
     local_decisions: usize,
     sl_token_decisions: usize,
+    sl_yields: usize,
     merge_decisions: usize,
+    merge_yields: usize,
     total_train_sim_s: f64,
     episode_done: bool,
     trace_interval_s: f64,
     trace: Option<TraceRecorder>,
+}
+
+impl Clone for DivisionRlEnv {
+    fn clone(&self) -> Self {
+        Self {
+            sim_cfg: self.sim_cfg,
+            scenario_template: self.scenario_template.clone(),
+            mixed_regime: self.mixed_regime,
+            stress_preset: self.stress_preset,
+            enable_disruptions: self.enable_disruptions,
+            explicit_disruptions: self.explicit_disruptions.clone(),
+            active_regime: self.active_regime,
+            active_fog_cap_m_s: self.active_fog_cap_m_s,
+            base_world: self.base_world.clone(),
+            delay_profile: self.delay_profile.clone(),
+            junctions: self.junctions.clone(),
+            home_sig_to_junction: self.home_sig_to_junction.clone(),
+            loop_sig_to_junction: self.loop_sig_to_junction.clone(),
+            merge_specs: self.merge_specs.clone(),
+            merge_sig_to_spec: self.merge_sig_to_spec.clone(),
+            junction_merge_target: self.junction_merge_target.clone(),
+            signal_routes: self.signal_routes.clone(),
+            circuit_stop_signals: self.circuit_stop_signals.clone(),
+            base_mps: self.base_mps.clone(),
+            junction_subgraphs: self.junction_subgraphs.clone(),
+            merge_subgraphs: self.merge_subgraphs.clone(),
+            sl_subgraphs: self.sl_subgraphs.clone(),
+            current_seed: self.current_seed,
+            graph: self.graph.clone(),
+            ei: self.ei.clone(),
+            services: self.services.clone(),
+            freight_scheduled: self.freight_scheduled,
+            caution_orders: self.caution_orders.clone(),
+            active_tsrs: self.active_tsrs.clone(),
+            disruptions: self.disruptions.clone(),
+            blocked_circuits: self.blocked_circuits.clone(),
+            hwh_platform_cap: self.hwh_platform_cap,
+            bwn_platform_cap: self.bwn_platform_cap,
+            fog_active: self.fog_active,
+            clock: self.clock.clone(),
+            t: self.t,
+            end_time: self.end_time,
+            delayed_spawns: self.delayed_spawns.clone(),
+            pending_coord_spawns: self.pending_coord_spawns.clone(),
+            active: self.active.clone(),
+            completed: self.completed.clone(),
+            handoffs: Vec::new(),
+            handoff_violations: self.handoff_violations,
+            seen_completed_ids: self.seen_completed_ids.clone(),
+            prev_occupied: self.prev_occupied.clone(),
+            occ_stamp: self.occ_stamp.clone(),
+            stamp_counter: self.stamp_counter,
+            pending_decision: self.pending_decision,
+            loop_overtakes: self.loop_overtakes,
+            dynamic_reroutes: self.dynamic_reroutes,
+            spads: self.spads,
+            collisions: self.collisions,
+            decision_steps: self.decision_steps,
+            coord_decisions: self.coord_decisions,
+            local_decisions: self.local_decisions,
+            sl_token_decisions: self.sl_token_decisions,
+            sl_yields: self.sl_yields,
+            merge_decisions: self.merge_decisions,
+            merge_yields: self.merge_yields,
+            total_train_sim_s: self.total_train_sim_s,
+            episode_done: self.episode_done,
+            trace_interval_s: self.trace_interval_s,
+            trace: None,
+        }
+    }
 }
 
 impl DivisionRlEnv {
@@ -470,7 +545,9 @@ impl DivisionRlEnv {
             coord_decisions: 0,
             local_decisions: 0,
             sl_token_decisions: 0,
+            sl_yields: 0,
             merge_decisions: 0,
+            merge_yields: 0,
             total_train_sim_s: 0.0,
             episode_done: false,
             trace_interval_s: 5.0,
@@ -512,6 +589,79 @@ impl DivisionRlEnv {
     pub fn with_trace_interval(mut self, interval_s: f64) -> Self {
         self.trace_interval_s = interval_s.max(1.0);
         self
+    }
+
+    /// 1-step counterfactual rollout: clones `self`, applies `first_action`, rolls out with exact FCFS
+    /// local + Outage-Aware Coordinator up to `start_t + horizon_s`, and returns total weighted delay at horizon.
+    pub fn rollout_fcfs_pwd(&self, first_action: usize, horizon_s: f64) -> f64 {
+        let mut sim = self.clone();
+        let target_t = (sim.t + horizon_s).min(sim.end_time);
+        sim.end_time = target_t;
+
+        let Ok(mut outcome) = sim.step(first_action) else {
+            return f64::INFINITY;
+        };
+        while !outcome.terminated && sim.t < target_t {
+            let obs = &outcome.obs;
+            let act = if obs.decision_level == 1 {
+                let cf = obs.coord_feats;
+                let cm = obs.coord_mask;
+                if cf[4] > 0.5 && cf[12] <= 0.5 && cm[1] {
+                    1
+                } else if cm[0] {
+                    0
+                } else {
+                    1
+                }
+            } else {
+                let m = obs.local_mask;
+                if m[0] {
+                    0
+                } else if m[3] {
+                    3
+                } else if m[1] {
+                    1
+                } else if m[4] {
+                    4
+                } else {
+                    2
+                }
+            };
+            match sim.step(act) {
+                Ok(next) => outcome = next,
+                Err(_) => break,
+            }
+        }
+
+        let mut pwd = 0.0_f64;
+        for r in &sim.completed {
+            pwd += priority_weight(r.priority) * r.final_delay_s.max(0.0);
+        }
+        for a in &sim.active {
+            if a.next_stop_idx >= sim.services[a.service_idx].stops.len() {
+                continue;
+            }
+            let w = priority_weight(sim.services[a.service_idx].priority);
+            pwd += w * a.last_delay_s.max(0.0);
+        }
+        for &svc_idx in sim
+            .delayed_spawns
+            .iter()
+            .chain(sim.pending_coord_spawns.iter())
+        {
+            let svc = &sim.services[svc_idx];
+            let w = priority_weight(svc.priority);
+            pwd += w * (sim.t - svc.stops[0].sch_departure_s).max(0.0);
+        }
+        pwd
+    }
+
+    /// Evaluates `action_a` and `action_b` in parallel (`rayon::join`) over `horizon_s` simulated seconds.
+    pub fn rollout_pair_pwd(&self, action_a: usize, action_b: usize, horizon_s: f64) -> (f64, f64) {
+        rayon::join(
+            || self.rollout_fcfs_pwd(action_a, horizon_s),
+            || self.rollout_fcfs_pwd(action_b, horizon_s),
+        )
     }
 
     fn primary_chord_id(&self) -> &str {
@@ -920,7 +1070,9 @@ impl DivisionRlEnv {
         self.coord_decisions = 0;
         self.local_decisions = 0;
         self.sl_token_decisions = 0;
+        self.sl_yields = 0;
         self.merge_decisions = 0;
+        self.merge_yields = 0;
         self.total_train_sim_s = 0.0;
         self.episode_done = false;
         let label = dispatcher_label.unwrap_or("Hierarchical-GNN+RL");
@@ -1054,8 +1206,14 @@ impl DivisionRlEnv {
                         let hold_dt = if is_conflict_yield { 30.0 } else { 60.0 };
                         self.active[active_idx].hold_until_s = self.t + hold_dt;
                         self.active[active_idx].continuous_hold_s += hold_dt;
-                        if !is_conflict_yield && (local_mask[0] || local_mask[1]) {
-                            reward -= 2.0;
+                        match context {
+                            LocalDecisionContext::SingleLineToken { .. } => self.sl_yields += 1,
+                            LocalDecisionContext::ConvergingMerge { .. } => self.merge_yields += 1,
+                            LocalDecisionContext::DoubleTrackOvertake => {
+                                if local_mask[0] || local_mask[1] {
+                                    reward -= 2.0;
+                                }
+                            }
                         }
                     }
                     3 => {
@@ -1068,6 +1226,9 @@ impl DivisionRlEnv {
                         let hold_dt = if is_conflict_yield { 30.0 } else { 60.0 };
                         self.active[active_idx].hold_until_s = self.t + hold_dt;
                         self.active[active_idx].continuous_hold_s += hold_dt;
+                        if matches!(context, LocalDecisionContext::SingleLineToken { .. }) {
+                            self.sl_yields += 1;
+                        }
                         if !is_conflict_yield
                             && self.active[active_idx].continuous_hold_s > 900.0
                             && local_mask[3]
@@ -1096,6 +1257,7 @@ impl DivisionRlEnv {
                     2 => {
                         self.active[active_idx].hold_until_s = self.t + 30.0;
                         self.active[active_idx].continuous_hold_s += 30.0;
+                        self.sl_yields += 1;
                     }
                     _ => unreachable!(),
                 }
@@ -1119,6 +1281,7 @@ impl DivisionRlEnv {
                     2 => {
                         self.active[active_idx].hold_until_s = self.t + 30.0;
                         self.active[active_idx].continuous_hold_s += 30.0;
+                        self.merge_yields += 1;
                     }
                     _ => unreachable!(),
                 }
@@ -1313,22 +1476,21 @@ impl DivisionRlEnv {
             }
         }
         if !is_single_line {
-            let term_sec = match svc.direction {
-                CorridorDirection::Up => SectionId::HwhTerminal,
-                CorridorDirection::Down => SectionId::BwnTerminal,
-            };
-            let cap = match term_sec {
-                SectionId::HwhTerminal => self.hwh_platform_cap,
-                SectionId::BwnTerminal => self.bwn_platform_cap,
-                _ => 99,
-            };
-            let in_term = self
-                .active
-                .iter()
-                .filter(|a| a.last_section == term_sec)
-                .count();
-            if in_term >= cap {
-                return false;
+            let spawn_sec = self.circuit_section(base_route[0]);
+            if matches!(spawn_sec, SectionId::HwhTerminal | SectionId::BwnTerminal) {
+                let cap = match spawn_sec {
+                    SectionId::HwhTerminal => self.hwh_platform_cap,
+                    SectionId::BwnTerminal => self.bwn_platform_cap,
+                    _ => 99,
+                };
+                let in_term = self
+                    .active
+                    .iter()
+                    .filter(|a| a.last_section == spawn_sec)
+                    .count();
+                if in_term >= cap {
+                    return false;
+                }
             }
         }
 
@@ -1356,7 +1518,15 @@ impl DivisionRlEnv {
         ) else {
             return false;
         };
-        candidate.occupied_circuits().iter().all(|c| {
+        self.circuits_clear_for_spawn(candidate.occupied_circuits(), occupied)
+    }
+
+    fn circuits_clear_for_spawn(
+        &self,
+        cids: &[CircuitId],
+        occupied: &HashSet<CircuitId>,
+    ) -> bool {
+        cids.iter().all(|c| {
             if occupied.contains(c) || self.blocked_circuits.contains(c) {
                 return false;
             }
@@ -1432,11 +1602,7 @@ impl DivisionRlEnv {
                     0.0,
                     tdir,
                 ) {
-                    if nudged
-                        .occupied_circuits()
-                        .iter()
-                        .all(|c| !occupied.contains(c))
-                    {
+                    if self.circuits_clear_for_spawn(nudged.occupied_circuits(), occupied) {
                         candidate = nudged;
                         let (ss, sr) = index_route_features(
                             &candidate,
@@ -1456,15 +1622,14 @@ impl DivisionRlEnv {
             .get(next_signal_idx)
             .map_or(candidate.route_length(), |&(_, s)| s);
 
-        let spawn_first_tc = candidate.occupied_circuits()[0];
+        let spawn_tcs = candidate.occupied_circuits();
         let same_corr_conflict = self.active.iter().any(|a| {
             let other_svc = &self.services[a.service_idx];
-            if a.assigned_corridor == corridor && other_svc.direction == svc.direction {
-                if self.route_key_for(&a.assigned_corridor, other_svc.direction, other_svc.priority)
-                    != key
-                {
-                    return false;
-                }
+            if a.assigned_corridor == corridor
+                && other_svc.direction == svc.direction
+                && self.route_key_for(&a.assigned_corridor, other_svc.direction, other_svc.priority)
+                    == key
+            {
                 let rear_margin = if candidate.tail_s() > 500.0 {
                     3_000.0
                 } else {
@@ -1473,16 +1638,18 @@ impl DivisionRlEnv {
                 return a.train.tail_s() < next_sig_s + 50.0
                     && a.train.head_s() > candidate.tail_s() - rear_margin;
             }
-            // Cross-corridor through-route safety: prevent spawning onto a shared physical
-            // circuit if another train is already approaching that circuit within 5.5 km
+            // Cross-corridor & fast/slow shared-throat safety: prevent spawning onto any shared
+            // physical circuit if another train is already approaching that circuit within 5.5 km
             // (covering the maximum 2-segment automatic block length of ~4.4 km).
-            if let Some(pos_idx) = a.train.route().iter().position(|&c| c == spawn_first_tc) {
-                let mut tc_s = 0.0;
-                for &c in &a.train.route()[..pos_idx] {
-                    tc_s += self.graph.lengths[c.index()];
-                }
-                if a.train.head_s() > tc_s - 5_500.0 && a.train.tail_s() < tc_s + 5_500.0 {
-                    return true;
+            for &stc in spawn_tcs {
+                if let Some(pos_idx) = a.train.route().iter().position(|&c| c == stc) {
+                    let mut tc_s = 0.0;
+                    for &c in &a.train.route()[..pos_idx] {
+                        tc_s += self.graph.lengths[c.index()];
+                    }
+                    if a.train.head_s() > tc_s - 5_500.0 && a.train.tail_s() < tc_s + 5_500.0 {
+                        return true;
+                    }
                 }
             }
             false
@@ -1922,6 +2089,9 @@ impl DivisionRlEnv {
 
         self.episode_done = true;
         for a in &self.active {
+            if a.next_stop_idx >= self.services[a.service_idx].stops.len() {
+                continue;
+            }
             let w = priority_weight(self.services[a.service_idx].priority);
             reward_acc -= 0.002 * w * 3_600.0;
         }
@@ -2069,6 +2239,14 @@ impl DivisionRlEnv {
                 .stops
                 .last()
                 .map_or(f64::INFINITY, |st| st.chainage_m);
+            let focal_on_loop = self.graph.kinds[self.active[idx].train.head_circuit().index()]
+                == TrackKind::Loop;
+            let focal_head_tc = self.active[idx].train.head_circuit();
+            let focal_head_pos = self.active[idx]
+                .train
+                .route()
+                .iter()
+                .position(|&c| c == focal_head_tc);
             let end_sig = (next_sig_idx + 3).min(sigs_len);
             for k in next_sig_idx..end_sig {
                 let (sig_id, sig_s) = self.active[idx].stop_signals[k];
@@ -2078,9 +2256,7 @@ impl DivisionRlEnv {
                 if sig_s > final_stop_s + 20.0 {
                     break;
                 }
-                let focal_on_loop = self.graph.kinds[self.active[idx].train.head_circuit().index()]
-                    == TrackKind::Loop;
-                let blocked_by_front = self.active.iter().enumerate().any(|(oi, o)| {
+                let mut blocked_by_front = self.active.iter().enumerate().any(|(oi, o)| {
                     if oi == idx
                         || o.assigned_corridor != corr
                         || self.services[o.service_idx].direction != dir
@@ -2094,6 +2270,42 @@ impl DivisionRlEnv {
                     }
                     o.train.head_s() > head_s && o.train.head_s() <= sig_s + 50.0
                 });
+                // Shared-trunk cross-corridor front-train ownership (O(1) fast-path via `occupied`):
+                // only scan `self.active` if an ahead circuit up to `sig_tc` is actually occupied.
+                if !blocked_by_front {
+                    if let Some(hp) = focal_head_pos {
+                        let focal_route = self.active[idx].train.route();
+                        let sig_tc = self.ei.signals[sig_id.index()].circuit_id;
+                        let search_end = (hp + 24).min(focal_route.len());
+                        if let Some(off) = focal_route[hp..search_end]
+                            .iter()
+                            .position(|&c| c == sig_tc)
+                        {
+                            let sp = hp + off;
+                            if sp > hp {
+                                let ahead_slice = &focal_route[(hp + 1)..=sp];
+                                if ahead_slice.iter().any(|c| occupied.contains(c)) {
+                                    blocked_by_front =
+                                        self.active.iter().enumerate().any(|(oi, o)| {
+                                            if oi == idx
+                                                || o.assigned_corridor == corr
+                                                || self.services[o.service_idx].direction != dir
+                                            {
+                                                return false;
+                                            }
+                                            let o_on_loop = self.graph.kinds
+                                                [o.train.head_circuit().index()]
+                                                == TrackKind::Loop;
+                                            if o_on_loop != focal_on_loop {
+                                                return false;
+                                            }
+                                            ahead_slice.contains(&o.train.head_circuit())
+                                        });
+                                }
+                            }
+                        }
+                    }
+                }
                 if blocked_by_front {
                     break;
                 }
@@ -2117,7 +2329,8 @@ impl DivisionRlEnv {
                                     .ei
                                     .can_set_route(j.main_in_route, &self.graph, occupied)
                                     .is_ok();
-                            let can_loop = !self.route_hits_outage(j.loop_in_route)
+                            let can_loop = self.route_supports_loop(idx, j)
+                                && !self.route_hits_outage(j.loop_in_route)
                                 && self
                                     .ei
                                     .can_set_route(j.loop_in_route, &self.graph, occupied)
@@ -2132,12 +2345,16 @@ impl DivisionRlEnv {
                                         if let Some(diff) =
                                             self.find_merge_opponent_prio_diff(idx, target_tc, app_tc)
                                         {
-                                            (
-                                                true,
-                                                LocalDecisionContext::ConvergingMerge {
-                                                    opp_prio_diff: diff,
-                                                },
-                                            )
+                                            if diff > 0.0 {
+                                                (
+                                                    true,
+                                                    LocalDecisionContext::ConvergingMerge {
+                                                        opp_prio_diff: diff,
+                                                    },
+                                                )
+                                            } else {
+                                                (false, LocalDecisionContext::DoubleTrackOvertake)
+                                            }
                                         } else {
                                             (false, LocalDecisionContext::DoubleTrackOvertake)
                                         }
@@ -2187,12 +2404,16 @@ impl DivisionRlEnv {
                                             if let Some(diff) =
                                                 self.find_sl_opponent_prio_diff(idx, sl_id)
                                             {
-                                                (
-                                                    true,
-                                                    LocalDecisionContext::SingleLineToken {
-                                                        opp_prio_diff: diff,
-                                                    },
-                                                )
+                                                if diff > 0.0 {
+                                                    (
+                                                        true,
+                                                        LocalDecisionContext::SingleLineToken {
+                                                            opp_prio_diff: diff,
+                                                        },
+                                                    )
+                                                } else {
+                                                    (false, LocalDecisionContext::DoubleTrackOvertake)
+                                                }
                                             } else {
                                                 (false, LocalDecisionContext::DoubleTrackOvertake)
                                             }
@@ -2241,12 +2462,14 @@ impl DivisionRlEnv {
                                     mspec.target_tc,
                                     mspec.approach_circuit,
                                 ) {
-                                    return Some(PendingDecision::ConvergingMerge {
-                                        active_idx: idx,
-                                        merge_idx: m_idx,
-                                        local_mask: [true, false, true, false, false],
-                                        opp_prio_diff: diff,
-                                    });
+                                    if diff > 0.0 {
+                                        return Some(PendingDecision::ConvergingMerge {
+                                            active_idx: idx,
+                                            merge_idx: m_idx,
+                                            local_mask: [true, false, true, false, false],
+                                            opp_prio_diff: diff,
+                                        });
+                                    }
                                 }
                             }
                             let _ = self.ei.set_route(rid, &mut self.graph, occupied);
@@ -2279,13 +2502,15 @@ impl DivisionRlEnv {
                                         if let Some(diff) =
                                             self.find_sl_opponent_prio_diff(idx, sl_id)
                                         {
-                                            return Some(PendingDecision::SingleLineTokenEntry {
-                                                active_idx: idx,
-                                                sl_idx: sl_id.index(),
-                                                route_id: rid,
-                                                local_mask: [true, false, true, false, false],
-                                                opp_prio_diff: diff,
-                                            });
+                                            if diff > 0.0 {
+                                                return Some(PendingDecision::SingleLineTokenEntry {
+                                                    active_idx: idx,
+                                                    sl_idx: sl_id.index(),
+                                                    route_id: rid,
+                                                    local_mask: [true, false, true, false, false],
+                                                    opp_prio_diff: diff,
+                                                });
+                                            }
                                         }
                                     }
                                     let _ = self.ei.set_route(rid, &mut self.graph, occupied);
@@ -2739,7 +2964,9 @@ impl DivisionRlEnv {
             coord_decisions: self.coord_decisions,
             local_decisions: self.local_decisions,
             sl_token_decisions: self.sl_token_decisions,
+            sl_yields: self.sl_yields,
             merge_decisions: self.merge_decisions,
+            merge_yields: self.merge_yields,
             sim_train_hours: self.total_train_sim_s / 3600.0,
         }
     }
@@ -2843,6 +3070,23 @@ impl DivisionRlEnv {
         occ
     }
 
+    fn route_supports_loop(&self, active_idx: usize, j: &JunctionSpec) -> bool {
+        let in_def = &self.ei.routes[j.loop_in_route.index()];
+        let out_def = &self.ei.routes[j.loop_out_route.index()];
+        let Some(&in_first) = in_def.path_circuits.first() else {
+            return false;
+        };
+        let Some(&out_first) = out_def.path_circuits.first() else {
+            return false;
+        };
+        let cur_route = self.active[active_idx].train.route();
+        let Some(start_pos) = cur_route.iter().position(|&c| c == in_first) else {
+            return false;
+        };
+        let end_pos = start_pos + in_def.path_circuits.len();
+        end_pos < cur_route.len() && cur_route[end_pos] == out_first
+    }
+
     fn splice_route(&mut self, active_idx: usize, route_id: RouteId) {
         let def = &self.ei.routes[route_id.index()];
         if def.path_circuits.is_empty() {
@@ -2863,6 +3107,23 @@ impl DivisionRlEnv {
             .unwrap_or(0);
         if head_pos >= start_pos {
             return;
+        }
+        if end_pos < cur_route.len() {
+            let last_c = def.path_circuits[def.path_circuits.len() - 1];
+            let next_c = cur_route[end_pos];
+            let connected = match act.train.traversal_dir() {
+                TraversalDir::Forward => {
+                    self.graph.next_normal[last_c.index()] == Some(next_c)
+                        || self.graph.next_reverse[last_c.index()] == Some(next_c)
+                }
+                TraversalDir::Backward => {
+                    self.graph.prev_normal[last_c.index()] == Some(next_c)
+                        || self.graph.prev_reverse[last_c.index()] == Some(next_c)
+                }
+            };
+            if !connected {
+                return;
+            }
         }
 
         let mut new_route = cur_route.to_vec();
@@ -3032,4 +3293,227 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
     }
     let idx = ((sorted.len() - 1) as f64 * q.clamp(0.0, 1.0)).round() as usize;
     sorted[idx]
+}
+
+#[cfg(test)]
+mod regression_gates {
+    use super::*;
+    use crate::disruptions::{ScenarioConfig, SeasonalRegime, StressPreset};
+    use crate::snapshot::CorridorSnapshot;
+    use std::path::PathBuf;
+
+    fn mega_bin_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("data/corridors/greater_kolkata_mega.bin")
+    }
+
+    #[test]
+    fn route_supports_loop_and_splice_guard_reject_disconnected_through_route() {
+        let bin = mega_bin_path();
+        if !bin.exists() {
+            return;
+        }
+        let world = CorridorSnapshot::from_bincode_file(&bin)
+            .expect("load mega")
+            .build_sim_world()
+            .expect("build world");
+        let scenario = ScenarioConfig {
+            seed: 6003,
+            regime: SeasonalRegime::Normal,
+            enable_delays: false,
+            enable_freight: false,
+            enable_tsrs: false,
+            freight_trains_per_day: 0,
+            fog_speed_cap_m_s: None,
+            explicit_caution_orders: Vec::new(),
+        };
+        let mut env = DivisionRlEnv::new(world, None, scenario);
+
+        // Locate the DKAE Chord Down loop junction (loop circuit TC 209..211 -> 212)
+        let j_idx = env
+            .junctions
+            .iter()
+            .position(|j| j.loop_circuits.contains(&CircuitId(209)))
+            .expect("DKAE Chord Down loop junction (TC 209) must exist");
+        let j = env.junctions[j_idx].clone();
+
+        // 1. Cross-corridor through-route `sdah_dkae_bwn_thruDown` branches 208 -> 756 (never visits 212)
+        let thru_svc_idx = env
+            .services
+            .iter()
+            .position(|s| {
+                s.corridor == "sdah_dkae_bwn_thru" && s.direction == CorridorDirection::Down
+            })
+            .expect("sdah_dkae_bwn_thru Down service must exist");
+        let thru_key = env.route_key_for(
+            "sdah_dkae_bwn_thru",
+            CorridorDirection::Down,
+            env.services[thru_svc_idx].priority,
+        );
+        let thru_route = env.base_world.corridor_routes[&thru_key].clone();
+        let thru_consist = env.services[thru_svc_idx].consist_kind.to_consist();
+        let thru_len = thru_consist.length_m;
+        let thru_train = MultiBlockTrain::new_with_dir(
+            thru_route.clone(),
+            &env.graph,
+            thru_len,
+            thru_len + 50.0,
+            0.0,
+            TraversalDir::Forward,
+        )
+        .expect("build thru train");
+        let (thru_sigs, thru_sr) = index_route_features(
+            &thru_train,
+            &env.graph,
+            &env.ei,
+            &env.signal_routes,
+            &env.circuit_stop_signals,
+        );
+        env.active.clear();
+        env.active.push(DivActiveTrain {
+            service_idx: thru_svc_idx,
+            assigned_corridor: "sdah_dkae_bwn_thru".to_string(),
+            train: thru_train,
+            consist: thru_consist,
+            stop_signals: thru_sigs,
+            speed_restrictions: thru_sr,
+            next_signal_idx: 0,
+            next_stop_idx: 1,
+            dwell: DwellState::Running,
+            last_eoa_dir_s: 0.0,
+            last_kavach_braking: false,
+            last_delay_s: 0.0,
+            prev_reward_delay_s: 0.0,
+            hold_until_s: 0.0,
+            continuous_hold_s: 0.0,
+            last_section: SectionId::ChordLine,
+            expected_length_m: thru_len,
+        });
+
+        assert!(
+            !env.route_supports_loop(0, &j),
+            "sdah_dkae_bwn_thruDown must NOT be allowed to enter DKAE Chord loop"
+        );
+        // Defense-in-depth: even direct splice_route must refuse the disconnected splice
+        env.splice_route(0, j.loop_in_route);
+        assert_eq!(
+            env.active[0].train.route(),
+            thru_route.as_slice(),
+            "splice_route must refuse disconnected loop splice"
+        );
+
+        // 2. Native `hwh_bwn_chordDown` continues 208 -> 212 and MUST be allowed to enter DKAE loop
+        let chord_svc_idx = env
+            .services
+            .iter()
+            .position(|s| s.corridor == "hwh_bwn_chord" && s.direction == CorridorDirection::Down)
+            .expect("hwh_bwn_chord Down service must exist");
+        let chord_key = env.route_key_for(
+            "hwh_bwn_chord",
+            CorridorDirection::Down,
+            env.services[chord_svc_idx].priority,
+        );
+        let chord_route = env.base_world.corridor_routes[&chord_key].clone();
+        let chord_consist = env.services[chord_svc_idx].consist_kind.to_consist();
+        let chord_len = chord_consist.length_m;
+        let chord_train = MultiBlockTrain::new_with_dir(
+            chord_route,
+            &env.graph,
+            chord_len,
+            chord_len + 50.0,
+            0.0,
+            TraversalDir::Forward,
+        )
+        .expect("build chord train");
+        let (chord_sigs, chord_sr) = index_route_features(
+            &chord_train,
+            &env.graph,
+            &env.ei,
+            &env.signal_routes,
+            &env.circuit_stop_signals,
+        );
+        env.active.push(DivActiveTrain {
+            service_idx: chord_svc_idx,
+            assigned_corridor: "hwh_bwn_chord".to_string(),
+            train: chord_train,
+            consist: chord_consist,
+            stop_signals: chord_sigs,
+            speed_restrictions: chord_sr,
+            next_signal_idx: 0,
+            next_stop_idx: 1,
+            dwell: DwellState::Running,
+            last_eoa_dir_s: 0.0,
+            last_kavach_braking: false,
+            last_delay_s: 0.0,
+            prev_reward_delay_s: 0.0,
+            hold_until_s: 0.0,
+            continuous_hold_s: 0.0,
+            last_section: SectionId::ChordLine,
+            expected_length_m: chord_len,
+        });
+        assert!(
+            env.route_supports_loop(1, &j),
+            "hwh_bwn_chordDown must be allowed to enter DKAE Chord loop"
+        );
+        env.splice_route(1, j.loop_in_route);
+        assert!(
+            env.active[1]
+                .train
+                .route()
+                .contains(&j.loop_circuits[0]),
+            "splice_route must cleanly splice valid connected loop for hwh_bwn_chordDown"
+        );
+    }
+
+    #[test]
+    fn circuits_clear_for_spawn_rejects_blocked_and_locked_circuits() {
+        let bin = mega_bin_path();
+        if !bin.exists() {
+            return;
+        }
+        let world = CorridorSnapshot::from_bincode_file(&bin)
+            .expect("load mega")
+            .build_sim_world()
+            .expect("build world");
+        let scenario = ScenarioConfig {
+            seed: 6000,
+            regime: SeasonalRegime::Normal,
+            enable_delays: false,
+            enable_freight: false,
+            enable_tsrs: false,
+            freight_trains_per_day: 0,
+            fog_speed_cap_m_s: None,
+            explicit_caution_orders: Vec::new(),
+        };
+        let mut env = DivisionRlEnv::new(world, None, scenario)
+            .with_disruptions(false)
+            .with_stress_preset(StressPreset::None);
+
+        let occupied = HashSet::new();
+        let target_cid = CircuitId(10);
+        assert!(env.circuits_clear_for_spawn(&[target_cid], &occupied));
+
+        // 1. Hard-outage blocked circuit must be rejected
+        env.blocked_circuits.insert(target_cid);
+        assert!(
+            !env.circuits_clear_for_spawn(&[target_cid], &occupied),
+            "circuits_clear_for_spawn must reject circuits in blocked_circuits"
+        );
+        env.blocked_circuits.clear();
+
+        // 2. Active interlocking route path/overlap circuit must be rejected
+        let rid = RouteId(0);
+        let locked_cid = env.ei.routes[rid.index()].path_circuits[0];
+        env.ei
+            .set_route(rid, &mut env.graph, &occupied)
+            .expect("set route 0");
+        assert!(
+            !env.circuits_clear_for_spawn(&[locked_cid], &occupied),
+            "circuits_clear_for_spawn must reject circuits locked by an active EI route"
+        );
+    }
 }

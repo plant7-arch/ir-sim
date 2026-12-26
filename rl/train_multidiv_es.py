@@ -251,7 +251,7 @@ def main() -> None:
         focal_dim=ir_py.F_FOCAL,
     ).to(device)
     ckpt = torch.load(P5_CKPT, map_location=device, weights_only=False)
-    agent.load_state_dict(ckpt["agent_state_dict"])
+    agent.load_state_dict_compat(ckpt["agent_state_dict"])
     agent.eval()
 
     theta = flatten_params(get_head_params(agent))

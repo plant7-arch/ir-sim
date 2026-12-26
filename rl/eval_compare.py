@@ -151,7 +151,7 @@ def load_ppo_policy(device: torch.device | None = None):
         action_dim=ir_py.N_ACTIONS,
     ).to(device)
     ckpt = torch.load(CKPT_PATH, map_location=device, weights_only=False)
-    model.load_state_dict(ckpt["model_state_dict"])
+    model.load_state_dict_compat(ckpt["model_state_dict"])
     model.eval()
 
     @torch.no_grad()

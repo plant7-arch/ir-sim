@@ -974,6 +974,9 @@ impl CorridorRlEnv {
         self.episode_done = true;
         // Penalize any unfinished trains at horizon end so RL cannot game PWD by stalling trains
         for a in &self.active {
+            if a.next_stop_idx >= self.services[a.service_idx].stops.len() {
+                continue;
+            }
             let w = priority_weight(self.services[a.service_idx].priority);
             reward_acc -= 0.002 * w * 3_600.0;
         }
@@ -1428,6 +1431,23 @@ impl CorridorRlEnv {
             .unwrap_or(0);
         if head_pos >= start_pos {
             return;
+        }
+        if end_pos < cur_route.len() {
+            let last_c = def.path_circuits[def.path_circuits.len() - 1];
+            let next_c = cur_route[end_pos];
+            let connected = match act.train.traversal_dir() {
+                TraversalDir::Forward => {
+                    self.graph.next_normal[last_c.index()] == Some(next_c)
+                        || self.graph.next_reverse[last_c.index()] == Some(next_c)
+                }
+                TraversalDir::Backward => {
+                    self.graph.prev_normal[last_c.index()] == Some(next_c)
+                        || self.graph.prev_reverse[last_c.index()] == Some(next_c)
+                }
+            };
+            if !connected {
+                return;
+            }
         }
 
         let mut new_route = cur_route.to_vec();

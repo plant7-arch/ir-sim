@@ -397,7 +397,9 @@ fn div_summary_to_pydict<'py>(
     d.set_item("coord_decisions", s.coord_decisions)?;
     d.set_item("local_decisions", s.local_decisions)?;
     d.set_item("sl_token_decisions", s.sl_token_decisions)?;
+    d.set_item("sl_yields", s.sl_yields)?;
     d.set_item("merge_decisions", s.merge_decisions)?;
+    d.set_item("merge_yields", s.merge_yields)?;
     d.set_item("sim_train_hours", s.sim_train_hours)?;
     Ok(d)
 }
@@ -616,6 +618,38 @@ impl IrDivisionVecEnv {
         let trunc_arr = PyArray1::from_vec_bound(py, truncated);
 
         Ok((obs_dict, rew_arr, term_arr, trunc_arr, infos))
+    }
+
+    /// Batched GIL-free Rayon counterfactual rollout verification across `(env_idx, alt_a, base_a)` pairs.
+    fn rollout_verify_batch(
+        &self,
+        py: Python<'_>,
+        env_indices: Vec<usize>,
+        alt_actions: Vec<usize>,
+        base_actions: Vec<usize>,
+        horizon_s: f64,
+    ) -> PyResult<Vec<(f64, f64)>> {
+        let k = env_indices.len();
+        if alt_actions.len() != k || base_actions.len() != k {
+            return Err(PyValueError::new_err(
+                "env_indices, alt_actions, and base_actions must have the same length",
+            ));
+        }
+        for &ei in &env_indices {
+            if ei >= self.envs.len() {
+                return Err(PyValueError::new_err(format!("invalid env_idx {ei}")));
+            }
+        }
+        let pairs: Vec<(f64, f64)> = py.allow_threads(|| {
+            (0..k)
+                .into_par_iter()
+                .map(|j| {
+                    let env = &self.envs[env_indices[j]];
+                    env.rollout_pair_pwd(alt_actions[j], base_actions[j], horizon_s)
+                })
+                .collect()
+        });
+        Ok(pairs)
     }
 
     fn export_episode_trace(&mut self, env_idx: usize, out_path: &str) -> PyResult<()> {

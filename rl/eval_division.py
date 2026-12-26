@@ -72,7 +72,7 @@ def load_hierarchical_policy(device: torch.device | None = None):
         focal_dim=ir_py.F_FOCAL,
     ).to(device)
     ckpt = torch.load(HIER_CKPT, map_location=device, weights_only=False)
-    agent.load_state_dict(ckpt["agent_state_dict"])
+    agent.load_state_dict_compat(ckpt["agent_state_dict"])
     agent.eval()
 
     def policy_fn(obs: dict) -> np.ndarray:

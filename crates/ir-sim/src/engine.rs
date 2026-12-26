@@ -863,6 +863,23 @@ fn splice_route_into_train(
     if head_pos >= start_pos {
         return;
     }
+    if end_pos < cur_route.len() {
+        let last_c = def.path_circuits[def.path_circuits.len() - 1];
+        let next_c = cur_route[end_pos];
+        let connected = match act.train.traversal_dir() {
+            TraversalDir::Forward => {
+                graph.next_normal[last_c.index()] == Some(next_c)
+                    || graph.next_reverse[last_c.index()] == Some(next_c)
+            }
+            TraversalDir::Backward => {
+                graph.prev_normal[last_c.index()] == Some(next_c)
+                    || graph.prev_reverse[last_c.index()] == Some(next_c)
+            }
+        };
+        if !connected {
+            return;
+        }
+    }
 
     let mut new_route = cur_route.to_vec();
     new_route[start_pos..end_pos].copy_from_slice(&def.path_circuits);

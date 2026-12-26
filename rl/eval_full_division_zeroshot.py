@@ -29,7 +29,7 @@ def load_p5_zeroshot_policy():
         focal_dim=ir_py.F_FOCAL,
     ).to(device)
     ckpt = torch.load(P5_CKPT, map_location=device, weights_only=False)
-    agent.load_state_dict(ckpt["agent_state_dict"])
+    agent.load_state_dict_compat(ckpt["agent_state_dict"])
     agent.eval()
 
     def policy_fn(obs: dict) -> np.ndarray:
