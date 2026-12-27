@@ -3,144 +3,322 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>IR-Sim EI VDU &amp; COA Stringline Viewer — HWH–BWN Chord</title>
-  <link rel="stylesheet" href="styles.css" />
+  <title>Indian Railways Live Dispatch &amp; Signalling Console</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="styles.css?v=20261228aj" />
 </head>
 <body>
   <div id="app">
-    <!-- Top Control Bar & Live KPI HUD -->
+    <!-- Top Control Bar -->
     <header id="topbar">
-      <div class="bar-row">
-        <div class="brand">
-          <span class="brand-dot"></span>
-          <span class="brand-title">IR-SIM EI VDU</span>
-          <span id="corridor-subtitle" class="brand-sub">Loading trace...</span>
+      <!-- Row 1: Identity & Transport (left), Clock (center), Live Metrics & Actions (right) -->
+      <div class="bar-row bar-primary">
+        <div class="brand-group">
+          <div class="brand">
+            <span class="status-dot" id="live-dot" aria-hidden="true"></span>
+            <span class="brand-title">IR-Sim</span>
+          </div>
+          <div class="transport-group">
+            <button id="btn-play" class="btn btn-sm btn-primary" type="button" title="Play or pause (Space)">Play</button>
+            <button id="btn-live-reset" class="btn btn-sm" type="button" title="Restart simulation">Reset</button>
+            <select id="live-network-select" class="select select-compact" title="Select division or mega network">
+              <option value="./assets/howrah_division_full.bin.gz" data-km="968 km" data-freight="80" data-seed="5000" selected>ER Howrah</option>
+              <option value="./assets/kharagpur_division.bin.gz" data-km="730 km" data-freight="90" data-seed="5000">SER Kharagpur</option>
+              <option value="./assets/sealdah_division.bin.gz" data-km="674 km" data-freight="30" data-seed="5000">ER Sealdah</option>
+              <option value="./assets/greater_kolkata_mega.bin.gz" data-km="2,394 km" data-freight="200" data-seed="6000">Greater Kolkata</option>
+            </select>
+            <div class="kpi-strip net-meta-strip" aria-label="Selected network metadata">
+              <div class="kpi"><span class="kpi-lbl">Length</span><span id="net-km-val" class="kpi-val">968 km</span></div>
+              <div class="kpi"><span class="kpi-lbl">Freight</span><span id="net-frt-val" class="kpi-val">80</span></div>
+            </div>
+            <div class="station-search-wrap">
+              <input id="station-search" class="station-search" type="text" autocomplete="off" placeholder="Find station" aria-label="Select Full network or search any station" />
+              <button id="btn-station-toggle" class="station-caret-btn" type="button" tabindex="-1" aria-label="Toggle station list">
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="square"/></svg>
+              </button>
+              <div id="station-dropdown" class="custom-menu station-menu hidden" role="listbox"></div>
+            </div>
+          </div>
         </div>
 
-        <div class="playback-controls">
-          <select id="replay-select" class="select" title="Select Dispatcher Replay">
-            <option value="./data/greater_kolkata_mega_24h.json" selected>Greater Kolkata Mega-Network (3 Div / 2 Zones, 2,394 km)</option>
-            <option value="./data/howrah_division_full_24h.json">Howrah Division Full (968 km, 12 Corridors, 1,153 trains)</option>
-            <option value="./data/sealdah_division_24h.json">Sealdah Division ER (674 km, 12 Corridors, 1,499 trains)</option>
-            <option value="./data/kharagpur_division_24h.json">Kharagpur Division SER (730 km, 9 Corridors, 519 trains)</option>
-            <option value="./data/howrah_division_stress_rl.json">Stress 3h Chord Outage: Hier-GNN+RL</option>
-            <option value="./data/howrah_division_stress_heur.json">Stress 3h Chord Outage: Heuristic-Priority</option>
-            <option value="./data/howrah_division_24h_rl.json">Howrah Division RL (3-Corridor)</option>
-            <option value="./data/hwh_bwn_24h_rl_seed2000.json">Chord Masked-PPO+GNN (Normal)</option>
-            <option value="./data/hwh_bwn_24h_heuristic_seed2000.json">Chord Heuristic-Priority (Normal)</option>
-            <option value="./data/hwh_bwn_24h_fcfs_seed2000.json">Chord FCFS (Normal)</option>
-            <option value="./data/hwh_bwn_24h_rl_fog_seed2000.json">Chord Masked-PPO+GNN (WinterFog)</option>
-          </select>
-          <button id="btn-step-back" class="btn" title="Step -5s (Left Arrow)">-5s</button>
-          <button id="btn-play" class="btn btn-primary" title="Play / Pause (Space)">Play</button>
-          <button id="btn-step-fwd" class="btn" title="Step +5s (Right Arrow)">+5s</button>
-          <select id="speed-select" class="select" title="Playback Speed">
-            <option value="1">1×</option>
-            <option value="5">5×</option>
-            <option value="15" selected>15×</option>
-            <option value="60">60×</option>
-            <option value="300">300×</option>
-          </select>
-          <div id="clock-display" class="clock">00:00:00</div>
-        </div>
+        <div id="clock-display" class="clock clock-center" aria-label="Simulation clock">00:00:00</div>
 
-        <div class="kpi-strip">
-          <div class="kpi"><span class="kpi-lbl">ACTIVE</span><span id="kpi-active" class="kpi-val">0</span></div>
-          <div class="kpi"><span class="kpi-lbl">DONE</span><span id="kpi-done" class="kpi-val">0/111</span></div>
-          <div class="kpi"><span class="kpi-lbl">P50 DLY</span><span id="kpi-p50" class="kpi-val">0s</span></div>
-          <div class="kpi"><span class="kpi-lbl">MAX DLY</span><span id="kpi-max" class="kpi-val">0s</span></div>
-          <div class="kpi"><span class="kpi-lbl">KAVACH</span><span id="kpi-kavach" class="kpi-val kpi-amber">0</span></div>
-          <div class="kpi"><span class="kpi-lbl">SPADS</span><span id="kpi-spads" class="kpi-val kpi-green">0</span></div>
-          <div class="kpi"><span class="kpi-lbl">COLL</span><span id="kpi-coll" class="kpi-val kpi-green">0</span></div>
-        </div>
-      </div>
+        <div class="topbar-right">
+          <div class="kpi-strip" aria-label="Live telemetry">
+            <div class="kpi" title="Trains currently active on track"><span class="kpi-lbl">Active</span><span id="kpi-active" class="kpi-val">0</span></div>
+            <div class="kpi" title="Completed vs scheduled trains"><span class="kpi-lbl">Done</span><span id="kpi-done" class="kpi-val">0/0</span></div>
+            <div class="kpi" title="Median arrival delay"><span class="kpi-lbl">Med dly</span><span id="kpi-p50" class="kpi-val">0s</span></div>
+            <div class="kpi" title="Maximum arrival delay"><span class="kpi-lbl">Max dly</span><span id="kpi-max" class="kpi-val">0s</span></div>
+            <div class="kpi" title="Priority weighted delay (lower is better)"><span class="kpi-lbl">PWD</span><span id="kpi-pwd" class="kpi-val">0s</span></div>
+            <div class="kpi" title="Dynamic corridor reroutes"><span class="kpi-lbl">Reroutes</span><span id="kpi-reroutes" class="kpi-val">0</span></div>
+            <div class="kpi" title="Single line / merge yields"><span class="kpi-lbl">Yields</span><span id="kpi-yields" class="kpi-val">0/0</span></div>
+            <div class="kpi" title="Counterfactual rollout vetoes"><span class="kpi-lbl">Vetoes</span><span id="kpi-vetoes" class="kpi-val">0</span></div>
+            <div class="kpi" title="Active Kavach ATP braking interventions"><span class="kpi-lbl">Kavach</span><span id="kpi-kavach" class="kpi-val kpi-warn">0</span></div>
+            <div class="kpi" title="Signals passed at danger"><span class="kpi-lbl">SPADs</span><span id="kpi-spads" class="kpi-val kpi-ok">0</span></div>
+            <div class="kpi" title="Train collisions"><span class="kpi-lbl">Collisions</span><span id="kpi-coll" class="kpi-val kpi-ok">0</span></div>
+          </div>
 
-      <div class="bar-row bar-row-secondary">
-        <div class="scrubber-wrap">
-          <input id="time-scrubber" type="range" min="0" max="86400" step="1" value="18000" />
-        </div>
-
-        <div class="camera-jumps">
-          <button class="btn btn-sm jump-btn" data-jump="full">Full Corridor</button>
-          <button class="btn btn-sm jump-btn" data-jump="HWH">HWH</button>
-          <button class="btn btn-sm jump-btn" data-jump="DKAE">DKAE</button>
-          <button class="btn btn-sm jump-btn" data-jump="KQU">KQU</button>
-          <button class="btn btn-sm jump-btn" data-jump="MSAE">MSAE</button>
-          <button class="btn btn-sm jump-btn" data-jump="SKG">SKG</button>
-          <button class="btn btn-sm jump-btn" data-jump="BWN">BWN</button>
-        </div>
-
-        <div class="view-toggles">
-          <button id="btn-view-mode" class="btn btn-sm btn-accent">EI Schematic View</button>
-          <label class="toggle-lbl"><input id="chk-eoa" type="checkbox" checked /> Kavach EoA</label>
-          <label class="toggle-lbl"><input id="chk-gtfs" type="checkbox" /> GTFS Dashed</label>
-          <label class="toggle-lbl"><input id="chk-compare-fcfs" type="checkbox" /> Compare vs FCFS</label>
+          <div class="topbar-actions">
+            <button id="btn-settings" class="btn btn-settings" type="button" aria-haspopup="dialog" aria-expanded="false" title="Settings: Policy comparison, Speed, and Seed">
+              <svg class="settings-gear-icon" width="16" height="16" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true">
+                <path d="M514.88 634.21a124.37 124.37 0 1 1 124.36-124.36 124.51 124.51 0 0 1-124.36 124.36z m0-198.73a74.37 74.37 0 1 0 74.36 74.37 74.45 74.45 0 0 0-74.36-74.37zM574.27 855H455.48a41.94 41.94 0 0 1-41.89-41.9 73.78 73.78 0 0 0-110.66-63.88 41.94 41.94 0 0 1-57.23-15.34L186.31 631a41.88 41.88 0 0 1 15.34-57.23 73.77 73.77 0 0 0 0-127.77 41.88 41.88 0 0 1-15.34-57.23l59.39-102.91a41.94 41.94 0 0 1 57.23-15.34 73.78 73.78 0 0 0 110.66-63.88 41.94 41.94 0 0 1 41.89-41.9h118.79a41.94 41.94 0 0 1 41.89 41.9 73.78 73.78 0 0 0 110.66 63.88 41.94 41.94 0 0 1 57.23 15.34l59.39 102.87A41.89 41.89 0 0 1 828.11 446a73.76 73.76 0 0 0 0 127.77A41.89 41.89 0 0 1 843.44 631l-59.39 102.83a41.9 41.9 0 0 1-57.23 15.34 73.78 73.78 0 0 0-110.66 63.88A41.94 41.94 0 0 1 574.27 855z m-110.94-50h103.09a123.79 123.79 0 0 1 178.25-103l51.54-89.28a123.8 123.8 0 0 1 0-205.83l-51.54-89.27a123.8 123.8 0 0 1-178.25-102.88H463.33a123.46 123.46 0 0 1-178.25 102.92l-51.54 89.27a123.8 123.8 0 0 1 0 205.83L285.08 702a123.79 123.79 0 0 1 178.25 103z" />
+              </svg>
+            </button>
+            <button id="btn-guide" class="btn btn-guide" type="button" title="Open console operator guide">Guide</button>
+            <a
+              class="btn-github"
+              href="https://github.com/plant7-arch/ir-sim"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open repository on GitHub"
+            >
+              <span>GitHub</span>
+              <svg class="btn-github-arrow" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path d="M3 9L9 3M9 3H4.5M9 3V7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" />
+              </svg>
+            </a>
+          </div>
         </div>
       </div>
     </header>
 
-    <!-- Center Workspace: Main Canvas + COA Stringline + Right Inspector -->
+    <!-- Main Console Workspace -->
     <div id="workspace">
       <div id="left-col">
-        <!-- Main EI VDU / OSM Map Viewport -->
+        <!-- Moment 1: Main EI VDU / OSM Geographic Map Viewport -->
         <section id="vdu-panel" class="panel">
           <div class="panel-header">
-            <span id="vdu-title">EI TRACK-CIRCUIT &amp; 4-ASPECT MACLS VDU</span>
+            <span id="vdu-title" class="panel-title">EI track-circuit and MACLS schematic</span>
             <div class="legend">
-              <span><i class="sw" style="background:#3b4656"></i>Free</span>
-              <span><i class="sw" style="background:#e8edf5"></i>Locked</span>
-              <span><i class="sw" style="background:#ff3b3b"></i>Occupied</span>
-              <span><i class="sw" style="background:#f5a623"></i>Overlap</span>
-              <span><i class="sw" style="background:#00d4ff"></i>Premium</span>
-              <span><i class="sw" style="background:#ff6b9d"></i>Express</span>
-              <span><i class="sw" style="background:#38e54d"></i>EMU</span>
-              <span><i class="sw" style="background:#ffb703"></i>Freight</span>
+              <label class="toggle-lbl"><input id="chk-eoa" type="checkbox" checked /> Kavach EoA</label>
+              <span class="legend-sep"></span>
+              <span class="legend-item"><i class="sw" style="background:#3b4656"></i>Free</span>
+              <span class="legend-item"><i class="sw" style="background:#e8edf5"></i>Locked</span>
+              <span class="legend-item"><i class="sw" style="background:#e5484d"></i>Occupied</span>
+              <span class="legend-item"><i class="sw" style="background:#d99b26"></i>Overlap</span>
+              <span class="legend-sep"></span>
+              <span class="legend-item"><i class="sw" style="background:#38bdf8"></i>Premium</span>
+              <span class="legend-item"><i class="sw" style="background:#f472b6"></i>Express</span>
+              <span class="legend-item"><i class="sw" style="background:#4cc38a"></i>EMU</span>
+              <span class="legend-item"><i class="sw" style="background:#eab308"></i>Freight</span>
+              <span class="legend-sep"></span>
+              <button id="btn-view-mode" class="btn btn-xs btn-view" type="button">EI schematic</button>
+              <button id="btn-basemap-mode" class="btn btn-xs btn-basemap hidden" type="button" title="Toggle map basemap: Dark Geo or Terrain">Dark Geo</button>
+              <button id="btn-expand-vdu" class="btn btn-xs" type="button" title="Shrink COA and inspector panels (F)">Expand</button>
             </div>
           </div>
           <div id="vdu-canvas-wrap" class="canvas-wrap">
+            <div id="maplibre-bg" class="maplibre-bg is-hidden-bg" aria-hidden="true"></div>
             <canvas id="vdu-canvas"></canvas>
+            <div id="map-overlay-bl" class="map-overlay-bl hidden" aria-label="India locator and map scale">
+              <div id="india-inset" class="india-inset" role="button" tabindex="0" title="Click to toggle East India overview and corridor fit">
+                <svg id="india-inset-svg" class="india-inset-svg" viewBox="0 0 135 150" width="135" height="150" aria-hidden="true"></svg>
+                <div class="inset-caption">
+                  <div class="inset-cap-top">Eastern India · Kolkata Hub</div>
+                  <div id="inset-net-line" class="inset-cap-sub">ER Howrah · 968 km</div>
+                </div>
+              </div>
+              <div id="map-scale-bar" class="map-scale-bar" aria-label="Map distance scale">
+                <div id="scale-bar-lbl" class="scale-bar-lbl">20 km</div>
+                <div id="scale-bar-line" class="scale-bar-line"></div>
+              </div>
+            </div>
+            <div class="vdu-zoom-bar" aria-label="Map zoom and pan controls">
+              <button id="btn-zoom-in" class="btn btn-xs" type="button" title="Zoom in">+</button>
+              <button id="btn-zoom-out" class="btn btn-xs" type="button" title="Zoom out">-</button>
+              <button id="btn-zoom-reset" class="btn btn-xs" type="button" title="Reset pan and zoom">Reset</button>
+            </div>
             <div id="vdu-tooltip" class="tooltip hidden"></div>
           </div>
         </section>
 
-        <!-- Bottom COA Time-Distance Stringline Chart -->
+        <div id="splitter-h" class="splitter splitter-h" role="separator" aria-orientation="horizontal" aria-label="Resize main panel and COA stringline"></div>
+
+        <!-- Moment 2: COA Time-Distance Stringline Chart -->
         <section id="coa-panel" class="panel">
           <div class="panel-header">
-            <span id="coa-title">COA TIME–DISTANCE STRINGLINE (00:00 – 24:00)</span>
+            <span id="coa-title" class="panel-title">COA time and distance stringline (00:00 to 24:00)</span>
             <div class="view-toggles">
-              <select id="corridor-select" class="select" title="Select Corridor for COA Stringline">
-                <option value="All" selected>All Corridors</option>
-                <option value="Chord">Chord Line (95.1 km)</option>
-                <option value="Main">Main Line (108.1 km)</option>
-                <option value="Tarakeswar">Tarakeswar Branch (37.3 km)</option>
+              <label class="toggle-lbl coa-gtfs-toggle"><input id="chk-gtfs" type="checkbox" /> GTFS dashed</label>
+              <select id="corridor-select" class="select select-compact" title="Filter COA stringline corridor">
+                <option value="All" selected>All corridors</option>
+                <option value="Chord">Chord line (95.1 km)</option>
+                <option value="Main">Main line (108.1 km)</option>
+                <option value="Tarakeswar">Tarakeswar branch (37.3 km)</option>
               </select>
-              <span class="hint">Click/drag to seek · Click trajectory to focus</span>
+              <button id="btn-toggle-coa" class="btn btn-xs panel-toggle-btn" type="button" title="Shrink COA panel" aria-label="Shrink COA panel"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 2V10M6 10L2.5 6.5M6 10L9.5 6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="square"/></svg></button>
             </div>
           </div>
           <div id="coa-canvas-wrap" class="canvas-wrap">
             <canvas id="coa-canvas"></canvas>
+            <div id="coa-seek-hint" class="hint-seek coa-seek-overlay">Click chart to seek</div>
           </div>
         </section>
       </div>
 
-      <!-- Right Sidebar: Selected Train Inspector -->
+      <div id="splitter-v" class="splitter splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize workspace and right inspector panel"></div>
+
+      <!-- Right Sidebar: Inspector & Most Delayed List -->
       <aside id="sidebar" class="panel">
         <div class="panel-header">
-          <span>TRAIN INSPECTOR</span>
-          <label class="toggle-lbl"><input id="chk-follow" type="checkbox" /> Follow</label>
+          <span id="inspector-title" class="panel-title">Inspector</span>
+          <div class="panel-header-actions">
+            <label class="toggle-lbl" title="Lock camera to follow the currently selected train"><input id="chk-follow" type="checkbox" /> Follow</label>
+            <button id="btn-toggle-sidebar" class="btn btn-xs panel-toggle-btn" type="button" title="Shrink right panel" aria-label="Shrink right panel"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 6H10M10 6L6.5 2.5M10 6L6.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="square"/></svg></button>
+          </div>
         </div>
         <div id="inspector-body" class="inspector-body">
-          <div class="empty-msg">Click any train on the VDU or COA stringline chart to inspect telemetry.</div>
+          <div class="empty-msg">Select a train on the map, schematic, or stringline chart to inspect live telemetry and Kavach movement authority.</div>
         </div>
 
+        <div id="splitter-sidebar" class="splitter splitter-h splitter-sidebar" role="separator" aria-orientation="horizontal" aria-label="Resize Inspector and Most delayed trains"></div>
+
         <div class="panel-header sub-header">
-          <span>TOP-5 DELAYED TRAINS</span>
+          <span class="panel-title">Most delayed trains</span>
         </div>
         <div id="top-delayed-list" class="delayed-list"></div>
       </aside>
     </div>
   </div>
 
-  <script type="module" src="app.js"></script>
+  <!-- Settings Popover: Policy Comparison & Seed -->
+  <div id="settings-popover" class="settings-popover hidden" role="dialog" aria-label="Simulation settings">
+    <div class="settings-section">
+      <div class="settings-lbl">Policy comparison (Active ⇄ Compare)</div>
+      <div class="policy-pair" role="group" aria-label="Active policy and comparison policy">
+        <select id="live-policy-select" class="select select-compact" title="Active policy playing in viewer">
+          <option value="gnn_fast" selected>Distilled GNN (Fast)</option>
+          <option value="gnn_rollout">Distilled GNN + Rollout</option>
+          <option value="static_reroute">Heuristic-StaticReroute</option>
+          <option value="heuristic">Heuristic-Priority</option>
+          <option value="fcfs">FCFS</option>
+        </select>
+        <button id="btn-swap-policy" class="btn btn-xs policy-swap-btn" type="button" title="Swap active and comparison policies" aria-label="Swap active and comparison policies">
+          <svg width="14" height="12" viewBox="0 0 14 12" fill="none" aria-hidden="true">
+            <path d="M1 3.5H12.5M12.5 3.5L9.5 1M13 8.5H1.5M1.5 8.5L4.5 11" stroke="currentColor" stroke-width="1.3" stroke-linecap="square" />
+          </svg>
+        </button>
+        <select id="compare-policy-select" class="select select-compact" title="Comparison policy overlaid as amber dashed curve">
+          <option value="none" selected>Compare: Off</option>
+          <option value="fcfs">FCFS</option>
+          <option value="heuristic">Heuristic-Priority</option>
+          <option value="static_reroute">Heuristic-StaticReroute</option>
+          <option value="gnn_fast">Distilled GNN (Fast)</option>
+          <option value="gnn_rollout">Distilled GNN + Rollout</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-section">
+        <div class="settings-lbl">Playback speed</div>
+        <select id="speed-select" class="select select-compact" title="Playback speed">
+          <option value="1">1×</option>
+          <option value="5">5×</option>
+          <option value="15" selected>15×</option>
+          <option value="60">60×</option>
+          <option value="300">300×</option>
+        </select>
+      </div>
+      <div class="settings-section">
+        <div class="settings-lbl">Random seed (click Reset)</div>
+        <label class="seed-box" title="Random seed for TSRs, freight jitter, and scenario presets">
+          <span class="seed-box-lbl">Seed</span>
+          <input id="live-seed-input" class="input-seed" type="number" min="0" max="999999" value="5000" />
+        </label>
+      </div>
+    </div>
+    <div class="settings-section">
+      <div class="settings-lbl">Scenario &amp; live fault injection</div>
+      <div class="settings-row">
+        <select id="live-scenario-select" class="select select-compact" title="Select scenario preset">
+          <option value="normal" selected>Normal + TSRs</option>
+          <option value="chord_outage_3h">Trunk outage (3h)</option>
+          <option value="winter_fog">Winter fog</option>
+          <option value="severe_tsr_4h">Severe TSR (4h)</option>
+          <option value="fog_compound">Fog + compound</option>
+        </select>
+        <button id="btn-jump-action" class="btn btn-sm btn-view" type="button" title="Fast forward to peak traffic and focus on the active fault or main junction">Jump to action</button>
+      </div>
+      <div class="fault-menu-wrap">
+        <button id="btn-fault-menu" class="btn btn-sm btn-fault-trigger" type="button" aria-haspopup="menu" aria-expanded="false" title="Inject or clear live faults">
+          <span>Inject fault</span>
+          <svg class="custom-select-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="square"/></svg>
+        </button>
+        <div id="fault-menu" class="custom-menu hidden" role="menu">
+          <button id="btn-inj-chord-outage" class="custom-menu-item" type="button" role="menuitem">Block outage (3h)</button>
+          <button id="btn-inj-chord-tsr" class="custom-menu-item" type="button" role="menuitem">Severe TSR (25 km/h)</button>
+          <button id="btn-inj-fog" class="custom-menu-item" type="button" role="menuitem">Winter fog (75 km/h)</button>
+          <button id="btn-clear-faults" class="custom-menu-item fault-clear-item" type="button" role="menuitem">Clear all faults</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Operator Guide Modal -->
+  <div id="guide-modal" class="guide-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+    <div class="guide-dialog">
+      <div class="guide-header">
+        <span id="guide-title" class="guide-title">Operator Guide: Live Dispatch &amp; Signalling Console</span>
+        <button id="btn-guide-close" class="btn btn-xs" type="button" aria-label="Close guide">Close (Esc)</button>
+      </div>
+      <div class="guide-body">
+        <section class="guide-section">
+          <h3>Quick Start</h3>
+          <ol class="guide-steps">
+            <li><strong>Pick a network</strong> in the top bar (defaults to <em>ER Howrah</em> running the <em>Distilled GNN (Fast)</em> dispatcher live in WebAssembly; switch among <em>ER Howrah</em>, <em>SER Kharagpur</em>, <em>ER Sealdah</em>, or the combined <em>Greater Kolkata</em> network, or click any faint ghosted sibling division directly on the map).</li>
+            <li><strong>Open Settings (gear icon)</strong> to compare any two dispatch policies side by side, change playback speed or seed, switch stress scenarios, click <em>Jump to action</em> to fast forward to peak rush, or open <em>Inject fault</em>.</li>
+            <li><strong>Inspect trains &amp; stations:</strong> click any train for live Kavach telemetry (enable <em>Follow</em> to track it smoothly), or click any station / pick one in <em>Find station</em> to view its live departure board and target station-level faults.</li>
+          </ol>
+        </section>
+
+        <section class="guide-section">
+          <h3>Controls &amp; Settings Reference</h3>
+          <div class="guide-grid">
+            <div class="guide-card">
+              <div class="guide-card-title">Top Bar &amp; Station Search</div>
+              <p><strong>Play / Pause</strong> and <strong>Reset</strong> control the live WASM clock. The network dropdown shows route length and daily freight count beside it. Use <strong>Find station</strong> to jump to any station or choose <code>FULL</code> to glide back to the full network.</p>
+            </div>
+            <div class="guide-card">
+              <div class="guide-card-title">Settings: Policy A ⇄ Policy B, Speed &amp; Seed</div>
+              <p>Click the <strong>gear icon</strong> to compare any active policy (left) against any shadow policy (right) on the same network and seed, or click <strong>⇄</strong> to swap them. Select a train to see the amber dashed comparison curve on the COA chart. Adjust playback speed (<code>1×</code> to <code>300×</code>) or change the random seed and click <strong>Reset</strong>.</p>
+            </div>
+            <div class="guide-card">
+              <div class="guide-card-title">Scenarios, Jump to Action &amp; Live Faults</div>
+              <p>Inside <strong>Settings</strong>, switch scenarios live at the current clock or click <strong>Jump to action</strong> to advance to the 07:00 rush and center on the active hotspot. Use <strong>Inject fault</strong> to trigger a <em>Block outage (3h)</em> or <em>Severe TSR (25 km/h)</em> at the selected station, apply network-wide <em>Winter fog (75 km/h)</em>, or <em>Clear all faults</em>.</p>
+            </div>
+            <div class="guide-card">
+              <div class="guide-card-title">Live Telemetry &amp; Safety KPIs</div>
+              <p><strong>Active / Done:</strong> trains on track vs completed. <strong>Med / Max dly:</strong> arrival lateness. <strong>PWD:</strong> priority-weighted delay (lower is better). <strong>Reroutes / Yields / Vetoes:</strong> live dispatcher decisions. <strong>Kavach / SPADs / Collisions:</strong> active ATP braking and hard safety invariants (always <code>0</code>).</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="guide-section">
+          <h3>Map, EI Schematic, COA Stringline &amp; Workspace</h3>
+          <div class="guide-grid">
+            <div class="guide-card">
+              <div class="guide-card-title">Geographic Map, Basemaps &amp; India Inset</div>
+              <p>Toggle between <strong>OSM map</strong> and <strong>EI schematic</strong> in the main panel header. In map mode (defaults to <strong>Dark Geo</strong>), switch to <strong>Terrain</strong> for HiDPI satellite imagery with English vector labels and Indian state borders. Click the bottom-left <strong>India locator inset</strong> to glide between corridor fit and an East India overview, or click a ghosted sibling division to switch to it.</p>
+            </div>
+            <div class="guide-card">
+              <div class="guide-card-title">EI Schematic &amp; Corridor Focus</div>
+              <p>Each stacked band shows <code>UP</code> (left to right) and <code>DN</code> (right to left) with Fast/Main inner rails and Slow/Loop outer rails. Track circuits show Free, Locked, Occupied, and Overlap. Click any <strong>left corridor name box</strong> to focus that single corridor full screen, and click <code>← All corridors</code> to return. Toggle <strong>Kavach EoA</strong> in the header.</p>
+            </div>
+            <div class="guide-card">
+              <div class="guide-card-title">Trains, Inspector &amp; COA Stringline</div>
+              <p><strong>Solid bars/dots</strong> are active trains (Cyan = Premium, Pink = Express, Green = EMU, Yellow = Freight); <strong>hollow outlines</strong> are bay-staged trains; a <strong>red border</strong> indicates signal stop or Kavach braking. Click anywhere on the <strong>COA stringline</strong> to seek time, toggle <strong>GTFS dashed</strong> for scheduled curves, or filter by corridor.</p>
+            </div>
+            <div class="guide-card">
+              <div class="guide-card-title">Resizable Layout &amp; Shortcuts</div>
+              <p>Drag the divider edges between the main panel, COA chart, right Inspector, Most delayed trains list, and EI left corridor boxes to resize any pane. Pan with click-drag or two-finger swipe · Zoom with scroll or pinch · <kbd>Space</kbd> play/pause · <kbd>F</kbd> expand/restore main panel · <kbd>Esc</kbd> close popovers/guide.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="module" src="app.js?v=20261228ak"></script>
 </body>
 </html>

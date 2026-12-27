@@ -8,9 +8,10 @@
 ### Key Highlights
 - **RDSO TC-27 Multi-Block Physics (`ir-physics`):** Continuous train length spanning multiple track circuits (`288 m` 12-car EMU, `597 m` 24-coach LHB + WAP-7, `380 m` 16-car Vande Bharat, `698 m` / `4,846 t` WAG-9H + 58 BOXN freight), rotational inertia, tail-to-head governing MPS, and grade-stall detection.
 - **IRSEM / MACLS Electronic Interlocking & Kavach ATP (`ir-interlocking`):** Hard-constrained 4-aspect MACLS cascading, 120 m signal / 180 m block overlaps, point/flank locking, sequential sub-route release, Absolute Block single-line directional tokens with 2-berth crossing anti-deadlock, and consist-specific Kavach continuous braking supervision.
-- **Unified Greater Kolkata Mega-Network (`2,393.71 km`, 34 Corridors, 3 Divisions, 2 Zones):** ER Howrah, ER Sealdah, SER Kharagpur, and the Andul–Calcutta Chord Link (`ACCL`) stitched into one connected `TrackGraph` with `576` unique stations, `5,776` track circuits, `2,190` signals, `108` single-line sections, quadruple-track Fast/Slow suburban trunks, and `3,013` daily trains (`2,813` uncapped real GTFS + `200` heavy freight).
+- **Unified Greater Kolkata Network (`2,393.71 km`, 34 Corridors, 3 Divisions, 2 Zones):** ER Howrah, ER Sealdah, SER Kharagpur, and the Andul–Calcutta Chord Link (`ACCL`) stitched into one connected `TrackGraph` with `576` unique stations, `5,776` track circuits, `2,190` signals, `108` single-line sections, quadruple-track Fast/Slow suburban trunks, and `3,013` daily trains (`2,813` uncapped real GTFS + `200` heavy freight).
 - **Distilled Hierarchical GNN + Selective Counterfactual Rollout (8/8 Strict Sweep):** A unified `254 KiB` `HierarchicalDivisionAgent` (`rl/checkpoints/best_multidiv_gnn.pt`, trained strictly on the 3 standalone divisions via supervised distillation + 1-round DAgger, keeping the `2,394 km` Mega-Network strictly held out) paired with a division-agnostic 30-min counterfactual rollout verifier (`IrDivisionVecEnv.rollout_verify_batch`) strictly beats **all three baselines** (`FCFS`, `Heuristic-Priority`, and `Heuristic-StaticReroute`) on **8/8 benchmarks**, including **-9.09% vs. FCFS / -6.55% vs. StaticReroute** on `Mega: DKAE Outage 3h` and **-5.03% / -4.16%** on `Mega: Normal + TSRs`, with **100.0% completion** and **0 SPADs / 0 collisions / 0 handoff violations**.
-- **High-Throughput Rust Simulation Engine:** Full 24-hour single-threaded replay of the `2,393.71 km`, `3,013`-train Mega-Network completes in **`32.1 s`** (`118 train-hours/sec`), and individual divisions in **`3.0–7.7 s`**.
+- **Live WebAssembly Browser Console (`crates/ir-wasm` + `viewer/`):** Runs the full pure-Rust physics, MACLS Electronic Interlocking, Kavach ATP, and distilled GNN dispatcher (`crates/ir-sim/src/gnn_infer.rs`) live in-browser via a dedicated Web Worker (`viewer/sim_worker.js`). Includes real-time Policy A ⇄ Policy B shadow comparison, station-targeted fault injection (outages, severe TSRs, winter fog), interactive `Dark Geo` / `Terrain` MapLibre GL basemaps with Survey of India state boundaries, an official 36-state India locator inset, EI track-circuit schematic, COA time-distance stringline, live Station & Train Inspector, and resizable panels.
+- **High-Throughput Rust Simulation Engine:** Full 24-hour single-threaded replay of the `2,393.71 km`, `3,013`-train Greater Kolkata Network completes in **`32.1 s`** (`118 train-hours/sec`), and individual divisions in **`3.0–7.7 s`**.
 
 ---
 
@@ -45,14 +46,16 @@ flowchart LR
         PYO3 <--> GNN
     end
 
-    subgraph UI["Local Browser Viewer"]
-        VDU["viewer/ (HTML5 Canvas)<br/>EI VDU + COA Stringline + Map"]
+    subgraph UI["Live Browser Console (WASM + Web Worker)"]
+        WASM["ir-wasm<br/>Pure-Rust GNN + Sim Engine"]
+        VDU["viewer/ (Canvas + MapLibre GL)<br/>Map + EI VDU + COA Stringline"]
+        WASM <--> VDU
     end
 
     OSM & DEM & GTFS & DLY --> AUTO
-    AUTO -->|"compile_corridor (.bin)"| SIM
+    AUTO -->|"compile_corridor (.bin / .bin.gz)"| SIM
     SIM <--> PYO3
-    SIM -->|"Replay Trace JSON"| VDU
+    SIM --> WASM
 ```
 
 ---
@@ -72,7 +75,7 @@ flowchart LR
 
 ## Verified Benchmarks
 
-All results below compare **5 policies** on identical held-out seeds across **8 benchmarks** (3 standalone uncapped divisions + 5 strictly held-out `2,393.71 km` Greater Kolkata Mega-Network scenarios), achieving `100.0%` completion and `0/0/0` SPAD / Collision / Handoff Violations on every single seed:
+All results below compare **5 policies** on identical held-out seeds across **8 benchmarks** (3 standalone uncapped divisions + 5 strictly held-out `2,393.71 km` Greater Kolkata Network scenarios), achieving `100.0%` completion and `0/0/0` SPAD / Collision / Handoff Violations on every single seed:
 - **Core-Trained GNN** (`rl/checkpoints/best_hierarchical_gnn.pt`, `252 KiB`): Trained only on `240.45 km` (3 Howrah corridors), evaluated zero-shot.
 - **Distilled GNN + Rollout** (`rl/checkpoints/best_multidiv_gnn.pt`, `254 KiB`): Unified `HierarchicalDivisionAgent` (`F_FOCAL = 18`, explicit Single-Line Token Priority & Converging-Junction Merge control) trained strictly on the 3 standalone divisions via supervised distillation + 1-round DAgger (`rl/train_distill_gnn.py`, `>= 99.5%` per-head accuracy), paired with a single division-agnostic 30-min counterfactual rollout verifier (`IrDivisionVecEnv.rollout_verify_batch`) on Level-1 Coordinator reroutes and density-gated Level-2 loop entries (`platoon_behind_weight > 0.30` or `0 < ahead_gap_norm < 0.35`). The `2,393.71 km` Mega-Network is **strictly held out** from all training data.
 - **8/8 Strict Sweep**: `Distilled GNN + Rollout` strictly beats **all three baselines** (`FCFS`, `Heuristic-Priority`, and `Heuristic-StaticReroute`) on **8/8 benchmarks**, including **`-9.09%` vs. FCFS / `-6.55%` vs. StaticReroute** on `Mega: DKAE Outage 3h`, **`-5.03%` / `-4.16%`** on `Mega: Normal + TSRs`, **`-4.43%` / `-4.34%`** on `Mega: Severe TSR 4h`, **`-3.34%` / `-2.94%`** on `Mega: Winter Fog`, and **`-3.37%` / `-2.72%`** on `Mega: Fog + Compound`.
@@ -97,7 +100,7 @@ All results below compare **5 policies** on identical held-out seeds across **8 
 | | | Core-Trained GNN | 503,013 s | -2.68% | +0.33% | +0.33% | -730 s / 3,123 s | 0.0 / 0.0 | 100.0% | 0/0/0 |
 | | | **Distilled GNN + Rollout** | **498,648 s** | **-3.53%** | **-0.54%** | **-0.54%** | -709 s / 3,152 s | 18.7 / 0.0 | **100.0%** | **0/0/0** |
 
-### 2. Suite B — Strictly Held-Out 2,393.71 km Greater Kolkata Mega-Network (`34` Corridors, `576` Stations, `3,013` Trains/Day, Seeds `6000..6004`)
+### 2. Suite B — Strictly Held-Out 2,393.71 km Greater Kolkata Network (`34` Corridors, `576` Stations, `3,013` Trains/Day, Seeds `6000..6004`)
 
 Includes 4 physical interchanges (`HWH` 23-platform complex, `BDC–NH` Sampreeti Bridge, `DKAE–DDJ` Vivekananda Setu, `ADL–DKAE` Andul–Calcutta Chord Link), `32` stitched cross-division GTFS through-trains, `40` cross-zone freight rakes/day (out of `200` total), and `649` audited section handoffs/day.
 
@@ -174,16 +177,19 @@ python3 rl/eval_cross_division_zeroshot.py
 python3 rl/eval_mega_network.py
 ```
 
-### 5. Launch the Local EI VDU & COA Stringline Viewer
+### 5. Build WASM & Launch the Live Browser Console
 ```bash
-python3 -m http.server 8080 --directory viewer
-# Open http://localhost:8080 in your browser
+# Build the WebAssembly package into viewer/pkg/ (requires wasm-pack)
+wasm-pack build crates/ir-wasm --target web --release --out-dir ../../viewer/pkg
+
+# Serve the console locally
+python3 -m http.server 8000 --directory viewer
+# Open http://localhost:8000 in your browser
 ```
 
 ---
 
 ## Roadmap
-- **v1.1:** Live WebAssembly (`wasm-bindgen`) interactive browser demo running the Rust EI + Kavach kernel directly in-browser.
 - **v1.2:** Turnout-level yard SIP modeling at major terminals (`HWH`, `SDAH`, `KGP`) and physical EMU rake-linking / crew-turnback constraints.
 
 ---
