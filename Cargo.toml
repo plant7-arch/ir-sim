@@ -6,6 +6,7 @@ members = [
     "crates/ir-interlocking",
     "crates/ir-sim",
     "crates/ir-py",
+    "crates/ir-wasm",
 ]
 
 [workspace.package]

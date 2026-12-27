@@ -216,7 +216,7 @@ def test_no_artificial_caps_and_quadruple_trunks():
 
 
 def test_greater_kolkata_mega_network():
-    """Verify the unified 34-corridor, 3-division, 2-zone Greater Kolkata Mega-Network."""
+    """Verify the unified 34-corridor, 3-division, 2-zone Greater Kolkata Network."""
     mega_json = ROOT / "data" / "corridors" / "greater_kolkata_mega.json"
     assert mega_json.exists(), f"Missing {mega_json}"
     data = json.loads(mega_json.read_text(encoding="utf-8"))

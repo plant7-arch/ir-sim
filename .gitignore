@@ -1,5 +1,7 @@
 # Rust & Python build artifacts
 /target/
+crates/ir-wasm/pkg/
+viewer/pkg/
 .venv/
 __pycache__/
 *.pyc

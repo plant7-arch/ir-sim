@@ -27,7 +27,7 @@ fn greater_kolkata_mega_24h_replay_gate() {
         .expect("greater_kolkata_mega.bin must deserialize cleanly");
     let world = snap
         .build_sim_world()
-        .expect("Greater Kolkata Mega-Network must pass full EI validation");
+        .expect("Greater Kolkata Network must pass full EI validation");
 
     let total_km: f64 = world.corridor_lengths_m.values().sum::<f64>() / 1000.0;
     assert!(

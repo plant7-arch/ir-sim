@@ -158,12 +158,14 @@ pub struct FrameTrainSample {
 /// When `None`, the headless simulation incurs zero trace allocations.
 pub struct TraceRecorder {
     corridor_len: f64,
+    train_corridor_lens: Vec<f64>,
     sample_interval_s: f64,
     dispatcher_name: String,
     next_frame_t: f64,
     last_stringline_t: Vec<f64>,
     stringlines: Vec<Vec<[f64; 4]>>,
     frames: Vec<TraceFrame>,
+    pending_corridor_updates: Vec<(u32, String)>,
     geometry: TraceGeometry,
     trains_meta: Vec<TraceTrainMeta>,
 }
@@ -227,15 +229,27 @@ impl TraceRecorder {
             })
             .collect();
 
+        let train_corridor_lens: Vec<f64> = services
+            .iter()
+            .map(|svc| {
+                world
+                    .corridor_lengths_m
+                    .get(&svc.corridor)
+                    .copied()
+                    .unwrap_or(len)
+            })
+            .collect();
         let n_trains = services.len();
         Self {
             corridor_len: len,
+            train_corridor_lens,
             sample_interval_s: sample_interval_s.max(1.0),
             dispatcher_name: dispatcher_name.into(),
             next_frame_t: 0.0,
             last_stringline_t: vec![-1e9; n_trains],
             stringlines: vec![Vec::new(); n_trains],
             frames: Vec::new(),
+            pending_corridor_updates: Vec::new(),
             geometry,
             trains_meta,
         }
@@ -246,15 +260,32 @@ impl TraceRecorder {
         if let Some(m) = self.trains_meta.get_mut(service_idx) {
             m.corridor = corridor.to_string();
         }
+        if let Some(slot) = self.train_corridor_lens.get_mut(service_idx) {
+            if let Some(&clen) = self.geometry.corridor_lengths_m.get(corridor) {
+                *slot = clen;
+            }
+        }
+        self.pending_corridor_updates
+            .push((service_idx as u32, corridor.to_string()));
+    }
+
+    /// Drains any dynamic corridor reassignments since the previous call.
+    pub fn drain_corridor_updates(&mut self) -> Vec<(u32, String)> {
+        std::mem::take(&mut self.pending_corridor_updates)
     }
 
     #[inline]
-    fn to_corridor_m(&self, dir: CorridorDirection, s: f64) -> f64 {
+    fn to_corridor_m(&self, service_idx: usize, dir: CorridorDirection, s: f64) -> f64 {
+        let clen = self
+            .train_corridor_lens
+            .get(service_idx)
+            .copied()
+            .unwrap_or(self.corridor_len);
         let raw = match dir {
             CorridorDirection::Up => s,
-            CorridorDirection::Down => self.corridor_len - s,
+            CorridorDirection::Down => clen - s,
         };
-        round1(raw.clamp(0.0, self.corridor_len))
+        round1(raw.clamp(0.0, clen))
     }
 
     /// Records a stringline event point (e.g. station arrival, departure, or spawn).
@@ -267,7 +298,7 @@ impl TraceRecorder {
         speed_m_s: f64,
         delay_s: f64,
     ) {
-        let head_m = self.to_corridor_m(dir, head_dir_s);
+        let head_m = self.to_corridor_m(service_idx, dir, head_dir_s);
         self.stringlines[service_idx].push([
             round1(t_s),
             head_m,
@@ -309,9 +340,9 @@ impl TraceRecorder {
 
         let mut trains_vec = Vec::with_capacity(samples.len());
         for s in samples {
-            let head_m = self.to_corridor_m(s.direction, s.head_dir_s);
-            let tail_m = self.to_corridor_m(s.direction, s.tail_dir_s);
-            let eoa_m = self.to_corridor_m(s.direction, s.eoa_dir_s);
+            let head_m = self.to_corridor_m(s.service_idx, s.direction, s.head_dir_s);
+            let tail_m = self.to_corridor_m(s.service_idx, s.direction, s.tail_dir_s);
+            let eoa_m = self.to_corridor_m(s.service_idx, s.direction, s.eoa_dir_s);
             // Encode dwelling + on_loop flags in last slot: 0=running main, 1=dwelling, 2=running loop, 3=dwelling loop
             let state_bits = (if s.dwelling { 1 } else { 0 }) + (if s.on_loop { 2 } else { 0 });
             trains_vec.push([
@@ -384,6 +415,37 @@ impl TraceRecorder {
             signal_aspects,
             reversed_switches,
         });
+    }
+
+    /// Returns `{ meta, geometry, trains_meta }` matching `ReplayTrace` for live streaming viewers.
+    pub fn header_parts(
+        &self,
+        corridor_name: &str,
+        total_duration_s: f64,
+        scheduled: usize,
+        dispatcher_name: &str,
+    ) -> (TraceMeta, TraceGeometry, Vec<TraceTrainMeta>) {
+        let meta = TraceMeta {
+            corridor_name: corridor_name.to_string(),
+            corridor_length_m: round1(self.corridor_len),
+            total_duration_s: round1(total_duration_s),
+            sample_interval_s: self.sample_interval_s,
+            dispatcher_name: dispatcher_name.to_string(),
+            scheduled,
+            completed: 0,
+            spads: 0,
+            collisions: 0,
+            p50_delay_s: 0.0,
+            p90_delay_s: 0.0,
+            max_delay_s: 0.0,
+            p50_runtime_ratio: 1.0,
+        };
+        (meta, self.geometry.clone(), self.trains_meta.clone())
+    }
+
+    /// Drains all buffered `TraceFrame`s accumulated since the previous call without clearing geometry.
+    pub fn drain_frames(&mut self) -> Vec<TraceFrame> {
+        std::mem::take(&mut self.frames)
     }
 
     /// Consumes the recorder and produces the final `ReplayTrace`.

@@ -9,6 +9,7 @@ use ir_interlocking::{
 use ir_physics::{step_train, TrainConsist, TrainControl};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
 
 use crate::clock::{EventClock, SimEventKind};
 use crate::disruptions::{
@@ -21,7 +22,9 @@ use crate::freight::generate_freight_services;
 use crate::rl_env::{F_FOCAL, F_NODE, N_ACTIONS, N_LOCAL};
 use crate::snapshot::{SectionId, SimWorld};
 use crate::timetable::{CorridorDirection, TrainPriority, TrainService};
-use crate::trace::{FrameTrainSample, TraceRecorder};
+use crate::trace::{
+    FrameTrainSample, TraceFrame, TraceGeometry, TraceMeta, TraceRecorder, TraceTrainMeta,
+};
 
 pub const F_COORD: usize = 20;
 pub const N_COORD_ACTIONS: usize = 2;
@@ -102,6 +105,28 @@ pub struct DivisionStepOutcome {
     pub terminated: bool,
     pub truncated: bool,
     pub terminal_info: Option<DivisionEpisodeSummary>,
+}
+
+/// Real-time KPI snapshot emitted during live interactive browser simulation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveKpiSnapshot {
+    pub t_s: f64,
+    pub active_trains: usize,
+    pub completed_trains: usize,
+    pub scheduled_trains: usize,
+    pub pwd_s: f64,
+    pub p50_delay_s: f64,
+    pub p90_delay_s: f64,
+    pub max_delay_s: f64,
+    pub kavach_interventions: usize,
+    pub spads: usize,
+    pub collisions: usize,
+    pub handoff_violations: usize,
+    pub dynamic_reroutes: usize,
+    pub loop_overtakes: usize,
+    pub sl_yields: usize,
+    pub merge_yields: usize,
+    pub active_disruptions: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -591,6 +616,483 @@ impl DivisionRlEnv {
         self
     }
 
+    /// Updates scenario regime, stress preset, and disruption toggle prior to `reset`.
+    pub fn configure_scenario(
+        &mut self,
+        regime: SeasonalRegime,
+        stress_preset: StressPreset,
+        enable_disruptions: bool,
+    ) {
+        self.scenario_template.regime = regime;
+        self.scenario_template.fog_speed_cap_m_s = if regime == SeasonalRegime::WinterFog {
+            Some(75.0 / 3.6)
+        } else {
+            None
+        };
+        self.stress_preset = stress_preset;
+        self.enable_disruptions = enable_disruptions;
+    }
+
+    #[inline]
+    pub fn sim_time_s(&self) -> f64 {
+        self.t
+    }
+
+    /// Earliest scheduled start time (seconds since midnight) among configured scenario disruptions.
+    pub fn first_disruption_start_s(&self) -> Option<f64> {
+        self.disruptions
+            .iter()
+            .map(|d| match d {
+                DivisionDisruption::CorridorOutage { start_s, .. }
+                | DivisionDisruption::TerminalPlatformOutage { start_s, .. } => *start_s,
+            })
+            .min_by(|a, b| a.total_cmp(b))
+    }
+
+    /// Returns a live KPI snapshot for streaming UI / Web Worker telemetry.
+    pub fn live_kpis(&self) -> LiveKpiSnapshot {
+        let mut pwd_s = 0.0_f64;
+        let mut delays = Vec::with_capacity(self.completed.len() + self.active.len());
+        for r in &self.completed {
+            pwd_s += priority_weight(r.priority) * r.final_delay_s.max(0.0);
+            delays.push(r.final_delay_s);
+        }
+        let mut kavach_interventions = 0usize;
+        for a in &self.active {
+            if a.last_kavach_braking {
+                kavach_interventions += 1;
+            }
+            if a.next_stop_idx >= self.services[a.service_idx].stops.len() {
+                continue;
+            }
+            let w = priority_weight(self.services[a.service_idx].priority);
+            pwd_s += w * a.last_delay_s.max(0.0);
+            delays.push(a.last_delay_s);
+        }
+        for &svc_idx in self
+            .delayed_spawns
+            .iter()
+            .chain(self.pending_coord_spawns.iter())
+        {
+            let svc = &self.services[svc_idx];
+            let w = priority_weight(svc.priority);
+            pwd_s += w * (self.t - svc.stops[0].sch_departure_s).max(0.0);
+        }
+        delays.sort_by(|a, b| a.total_cmp(b));
+        let max_delay_s = delays.last().copied().unwrap_or(0.0);
+
+        let mut active_disruptions = Vec::new();
+        for d in &self.disruptions {
+            match d {
+                DivisionDisruption::CorridorOutage {
+                    corridor,
+                    start_s,
+                    end_s,
+                    speed_cap_m_s,
+                    ..
+                } if self.t >= *start_s && self.t < *end_s => {
+                    let rem_min = ((*end_s - self.t) / 60.0).ceil() as u64;
+                    if *speed_cap_m_s <= 0.01 {
+                        active_disruptions.push(format!("{corridor} hard outage ({rem_min}m left)"));
+                    } else {
+                        let kmh = (*speed_cap_m_s * 3.6).round() as u32;
+                        active_disruptions
+                            .push(format!("{corridor} {kmh} km/h TSR ({rem_min}m left)"));
+                    }
+                }
+                DivisionDisruption::TerminalPlatformOutage {
+                    terminal,
+                    start_s,
+                    end_s,
+                    ..
+                } if self.t >= *start_s && self.t < *end_s => {
+                    let rem_min = ((*end_s - self.t) / 60.0).ceil() as u64;
+                    active_disruptions
+                        .push(format!("{terminal} platform outage ({rem_min}m left)"));
+                }
+                _ => {}
+            }
+        }
+        if self.fog_active {
+            active_disruptions.push("Winter Fog 75 km/h cap".to_string());
+        }
+
+        LiveKpiSnapshot {
+            t_s: self.t,
+            active_trains: self.active.len(),
+            completed_trains: self.completed.len(),
+            scheduled_trains: self.services.len(),
+            pwd_s,
+            p50_delay_s: quantile(&delays, 0.50),
+            p90_delay_s: quantile(&delays, 0.90),
+            max_delay_s,
+            kavach_interventions,
+            spads: self.spads,
+            collisions: self.collisions,
+            handoff_violations: self.handoff_violations,
+            dynamic_reroutes: self.dynamic_reroutes,
+            loop_overtakes: self.loop_overtakes,
+            sl_yields: self.sl_yields,
+            merge_yields: self.merge_yields,
+            active_disruptions,
+        }
+    }
+
+    /// Returns `{ meta, geometry, trains_meta }` for live browser VDU initialization.
+    pub fn trace_header(
+        &self,
+        dispatcher_name: &str,
+    ) -> Result<(TraceMeta, TraceGeometry, Vec<TraceTrainMeta>), String> {
+        let Some(rec) = self.trace.as_ref() else {
+            return Err("trace recording is not enabled on this DivisionRlEnv".to_string());
+        };
+        Ok(rec.header_parts(
+            &self.base_world.name,
+            self.end_time,
+            self.services.len(),
+            dispatcher_name,
+        ))
+    }
+
+    /// Drains incremental `TraceFrame`s accumulated since the last call without clearing geometry.
+    pub fn drain_trace_frames(&mut self) -> Vec<TraceFrame> {
+        self.trace
+            .as_mut()
+            .map(TraceRecorder::drain_frames)
+            .unwrap_or_default()
+    }
+
+    /// Drains dynamic corridor reassignments (e.g. Chord->Main reroutes) since the last call.
+    pub fn drain_corridor_updates(&mut self) -> Vec<(u32, String)> {
+        self.trace
+            .as_mut()
+            .map(TraceRecorder::drain_corridor_updates)
+            .unwrap_or_default()
+    }
+
+    /// Injects a live disruption starting at `self.t` for `duration_s` seconds.
+    ///
+    /// Supported `kind` values: `"chord_outage"`, `"chord_tsr"`, `"main_outage"`, `"winter_fog"`.
+    pub fn inject_live_disruption(
+        &mut self,
+        kind: &str,
+        corridor_hint: &str,
+        duration_s: f64,
+    ) -> Result<String, String> {
+        let dur = duration_s.max(60.0);
+        let start_s = self.t;
+        let end_s = start_s + dur;
+        let is_full = self.base_world.corridor_routes.contains_key("hwh_bwn_chordUp");
+
+        match kind {
+            "winter_fog" => {
+                self.active_regime = SeasonalRegime::WinterFog;
+                self.active_fog_cap_m_s = Some(75.0 / 3.6);
+                self.fog_active = true;
+                self.clock.push(end_s, SimEventKind::FogCapChange(false));
+                self.refresh_mps_and_disruptions();
+                Ok(format!(
+                    "Injected Winter Fog (75 km/h cap) for {:.0}m",
+                    dur / 60.0
+                ))
+            }
+            "chord_outage" | "chord_tsr" | "main_outage" => {
+                let (default_corr, default_keys): (&str, [&str; 2]) = match kind {
+                    "main_outage" => {
+                        if is_full {
+                            (
+                                "hwh_bdc_bwn_main",
+                                ["hwh_bdc_bwn_mainUp", "hwh_bdc_bwn_mainDown"],
+                            )
+                        } else {
+                            ("Main", ["MainUp", "MainDown"])
+                        }
+                    }
+                    _ => {
+                        if is_full {
+                            ("hwh_bwn_chord", ["hwh_bwn_chordUp", "hwh_bwn_chordDown"])
+                        } else {
+                            ("Chord", ["ChordUp", "ChordDown"])
+                        }
+                    }
+                };
+
+                let hint_up = format!("{corridor_hint}Up");
+                let hint_dn = format!("{corridor_hint}Down");
+                let (corridor_name, keys, target_frac, station_tag): (String, Vec<String>, f64, Option<String>) =
+                    if let Some(st_code) = corridor_hint.strip_prefix("station:") {
+                        let st_code = st_code.trim();
+                        let mut counts: std::collections::BTreeMap<String, (usize, f64)> =
+                            std::collections::BTreeMap::new();
+                        for svc in &self.base_world.timetable {
+                            if let Some(stop) =
+                                svc.stops.iter().find(|s| s.station_code == st_code)
+                            {
+                                let entry = counts
+                                    .entry(svc.corridor.clone())
+                                    .or_insert((0, stop.chainage_m));
+                                entry.0 += 1;
+                            }
+                        }
+                        let (corr, stop_m) = if let Some((best_c, (_, m))) =
+                            counts.into_iter().max_by_key(|(_, (cnt, _))| *cnt)
+                        {
+                            (best_c, m)
+                        } else {
+                            let st_m = self
+                                .base_world
+                                .stations
+                                .iter()
+                                .find(|s| s.code == st_code)
+                                .map(|s| s.chainage_m)
+                                .unwrap_or(self.base_world.corridor_length_m * 0.5);
+                            let fallback_corr = [
+                                default_corr,
+                                "sdah_rha_gede",
+                                "hwh_kgp_rhe_main",
+                                "hwh_bdc_bwn_main",
+                                "kgp_bls_bhc_main",
+                            ]
+                            .iter()
+                            .copied()
+                            .find(|c| {
+                                self.base_world
+                                    .corridor_routes
+                                    .contains_key(&format!("{c}Up"))
+                                    || self
+                                        .base_world
+                                        .corridor_routes
+                                        .contains_key(&format!("{c}Down"))
+                            })
+                            .map(|s| s.to_string())
+                            .or_else(|| {
+                                self.base_world
+                                    .corridor_routes
+                                    .iter()
+                                    .max_by_key(|(_, r)| r.len())
+                                    .map(|(k, _)| {
+                                        k.trim_end_matches("Up")
+                                            .trim_end_matches("Down")
+                                            .trim_end_matches("_slow")
+                                            .to_string()
+                                    })
+                            })
+                            .unwrap_or_else(|| default_corr.to_string());
+                            (fallback_corr, st_m)
+                        };
+                        let clen = self
+                            .base_world
+                            .corridor_lengths_m
+                            .get(&corr)
+                            .copied()
+                            .unwrap_or(self.base_world.corridor_length_m)
+                            .max(1.0);
+                        let frac = (stop_m / clen).clamp(0.0, 1.0);
+                        let mut ks = vec![format!("{corr}Up"), format!("{corr}Down")];
+                        let slow_u = format!("{corr}_slowUp");
+                        let slow_d = format!("{corr}_slowDown");
+                        if self.base_world.corridor_routes.contains_key(&slow_u) {
+                            ks.push(slow_u);
+                        }
+                        if self.base_world.corridor_routes.contains_key(&slow_d) {
+                            ks.push(slow_d);
+                        }
+                        (corr, ks, frac, Some(st_code.to_string()))
+                    } else if !corridor_hint.is_empty()
+                        && (self.base_world.corridor_routes.contains_key(&hint_up)
+                            || self.base_world.corridor_routes.contains_key(&hint_dn))
+                    {
+                        (corridor_hint.to_string(), vec![hint_up, hint_dn], 0.5, None)
+                    } else if self.base_world.corridor_routes.contains_key(default_keys[0])
+                        || self.base_world.corridor_routes.contains_key(default_keys[1])
+                    {
+                        (
+                            default_corr.to_string(),
+                            vec![default_keys[0].to_string(), default_keys[1].to_string()],
+                            0.5,
+                            None,
+                        )
+                    } else {
+                        let trunks = [
+                            "sdah_rha_gede",
+                            "hwh_kgp_rhe_main",
+                            "hwh_bdc_bwn_main",
+                            "kgp_bls_bhc_main",
+                            "ddj_bt_bnj",
+                        ];
+                        let fallback = trunks
+                            .iter()
+                            .copied()
+                            .find(|c| {
+                                self.base_world
+                                    .corridor_routes
+                                    .contains_key(&format!("{c}Up"))
+                                    || self
+                                        .base_world
+                                        .corridor_routes
+                                        .contains_key(&format!("{c}Down"))
+                            })
+                            .map(|s| s.to_string())
+                            .or_else(|| {
+                                self.base_world
+                                    .corridor_routes
+                                    .iter()
+                                    .max_by_key(|(_, r)| r.len())
+                                    .map(|(k, _)| {
+                                        k.trim_end_matches("Up")
+                                            .trim_end_matches("Down")
+                                            .trim_end_matches("_slow")
+                                            .to_string()
+                                    })
+                            })
+                            .unwrap_or_else(|| default_corr.to_string());
+                        let up_k = format!("{fallback}Up");
+                        let dn_k = format!("{fallback}Down");
+                        (fallback, vec![up_k, dn_k], 0.5, None)
+                    };
+
+                let mut cids = Vec::new();
+                for key in &keys {
+                    if let Some(route) = self.base_world.corridor_routes.get(key) {
+                        if !route.is_empty() {
+                            let is_down = key.ends_with("Down");
+                            let pos_frac = if is_down {
+                                1.0 - target_frac
+                            } else {
+                                target_frac
+                            };
+                            let center =
+                                ((pos_frac * route.len() as f64).round() as usize).min(route.len() - 1);
+                            let span = 3.min(route.len());
+                            let start_idx = center
+                                .saturating_sub(span / 2)
+                                .min(route.len().saturating_sub(span));
+                            for &c in &route[start_idx..start_idx + span] {
+                                cids.push(c);
+                            }
+                        }
+                    }
+                }
+                if cids.is_empty() {
+                    return Err(format!(
+                        "no matching corridor circuits found for `{kind}` (hint=`{corridor_hint}`)"
+                    ));
+                }
+
+                let speed_cap_m_s = if kind == "chord_tsr" {
+                    25.0 / 3.6
+                } else {
+                    0.0
+                };
+                let disr_corridor = match &station_tag {
+                    Some(st) => format!("{corridor_name}@{st}"),
+                    None => corridor_name.clone(),
+                };
+                self.disruptions.push(DivisionDisruption::CorridorOutage {
+                    corridor: disr_corridor,
+                    circuit_ids: cids,
+                    start_s,
+                    end_s,
+                    speed_cap_m_s,
+                });
+                self.clock.push(end_s, SimEventKind::DispatchDecision);
+                self.refresh_mps_and_disruptions();
+
+                let where_txt = match &station_tag {
+                    Some(st) => format!("{st} ({corridor_name})"),
+                    None => corridor_name,
+                };
+                let desc = if speed_cap_m_s <= 0.01 {
+                    format!(
+                        "Injected hard block outage at {where_txt} for {:.0}m",
+                        dur / 60.0
+                    )
+                } else {
+                    format!(
+                        "Injected 25 km/h severe TSR at {where_txt} for {:.0}m",
+                        dur / 60.0
+                    )
+                };
+                Ok(desc)
+            }
+            other => Err(format!(
+                "unknown disruption kind `{other}` (expected chord_outage, chord_tsr, main_outage, winter_fog)"
+            )),
+        }
+    }
+
+    /// Clear all active corridor outages, severe TSRs, and Winter Fog speed caps immediately.
+    pub fn clear_live_disruptions(&mut self) -> String {
+        let had_disr = !self.disruptions.is_empty();
+        let had_fog = self.fog_active || self.active_fog_cap_m_s.is_some();
+        self.disruptions.clear();
+        self.active_regime = SeasonalRegime::Normal;
+        self.active_fog_cap_m_s = None;
+        self.fog_active = false;
+        self.refresh_mps_and_disruptions();
+        if had_disr || had_fog {
+            "Cleared all active faults".to_string()
+        } else {
+            "No active faults to clear".to_string()
+        }
+    }
+
+    /// Switch scenario live at the current simulation timestamp `self.t` without resetting the clock.
+    pub fn apply_live_scenario(
+        &mut self,
+        regime: SeasonalRegime,
+        stress_preset: StressPreset,
+        enable_disruptions: bool,
+    ) -> String {
+        self.configure_scenario(regime, stress_preset, enable_disruptions);
+        self.disruptions.clear();
+        self.active_regime = regime;
+        if regime == SeasonalRegime::WinterFog {
+            self.active_fog_cap_m_s = Some(75.0 / 3.6);
+            self.fog_active = true;
+        } else {
+            self.active_fog_cap_m_s = None;
+            self.fog_active = false;
+        }
+
+        let start_s = self.t;
+        match stress_preset {
+            StressPreset::None | StressPreset::StressMix => {
+                self.refresh_mps_and_disruptions();
+                if regime == SeasonalRegime::WinterFog {
+                    "Scenario -> Winter fog (75 km/h cap)".to_string()
+                } else {
+                    "Scenario -> Normal + TSRs".to_string()
+                }
+            }
+            StressPreset::ChordOutage3h => {
+                let _ = self.inject_live_disruption("chord_outage", "", 10_800.0);
+                "Scenario -> Trunk outage (3h) active now".to_string()
+            }
+            StressPreset::ChordSevereTsr4h => {
+                let _ = self.inject_live_disruption("chord_tsr", "", 14_400.0);
+                "Scenario -> Severe TSR (4h) active now".to_string()
+            }
+            StressPreset::FogCompoundStress => {
+                let _ = self.inject_live_disruption("chord_outage", "", 7_200.0);
+                if let Some(plats) = self.base_world.terminal_platforms.get("HWH") {
+                    if let Some(&pc) = plats.first() {
+                        self.disruptions
+                            .push(DivisionDisruption::TerminalPlatformOutage {
+                                terminal: "HWH".to_string(),
+                                platform_circuit: pc,
+                                start_s,
+                                end_s: start_s + 10_800.0,
+                            });
+                        self.clock.push(start_s + 10_800.0, SimEventKind::DispatchDecision);
+                    }
+                }
+                self.refresh_mps_and_disruptions();
+                "Scenario -> Fog + compound active now".to_string()
+            }
+        }
+    }
+
     /// 1-step counterfactual rollout: clones `self`, applies `first_action`, rolls out with exact FCFS
     /// local + Outage-Aware Coordinator up to `start_t + horizon_s`, and returns total weighted delay at horizon.
     pub fn rollout_fcfs_pwd(&self, first_action: usize, horizon_s: f64) -> f64 {
@@ -656,12 +1158,23 @@ impl DivisionRlEnv {
         pwd
     }
 
-    /// Evaluates `action_a` and `action_b` in parallel (`rayon::join`) over `horizon_s` simulated seconds.
+    /// Evaluates `action_a` and `action_b` in parallel (`rayon::join`, or sequentially when
+    /// `parallel` is disabled) over `horizon_s` simulated seconds.
     pub fn rollout_pair_pwd(&self, action_a: usize, action_b: usize, horizon_s: f64) -> (f64, f64) {
-        rayon::join(
-            || self.rollout_fcfs_pwd(action_a, horizon_s),
-            || self.rollout_fcfs_pwd(action_b, horizon_s),
-        )
+        #[cfg(feature = "parallel")]
+        {
+            rayon::join(
+                || self.rollout_fcfs_pwd(action_a, horizon_s),
+                || self.rollout_fcfs_pwd(action_b, horizon_s),
+            )
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            (
+                self.rollout_fcfs_pwd(action_a, horizon_s),
+                self.rollout_fcfs_pwd(action_b, horizon_s),
+            )
+        }
     }
 
     fn primary_chord_id(&self) -> &str {
@@ -2575,7 +3088,10 @@ impl DivisionRlEnv {
                     ..
                 } = d
                 {
-                    if corridor == corr && self.t >= *start_s - 900.0 && self.t <= *end_s {
+                    if corridor.split('@').next().unwrap_or(corridor) == *corr
+                        && self.t >= *start_s - 900.0
+                        && self.t <= *end_s
+                    {
                         outage_active = 1.0;
                         if *speed_cap_m_s <= 0.1 {
                             hard_outage = 1.0;

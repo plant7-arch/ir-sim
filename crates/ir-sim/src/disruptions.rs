@@ -160,17 +160,26 @@ pub fn generate_stress_preset_disruptions(
         }
         StressPreset::ChordOutage3h => {
             let is_full = corridor_routes.contains_key("hwh_bwn_chordUp");
-            let chord_name = if is_full { "hwh_bwn_chord" } else { "Chord" };
-            let keys = if is_full {
-                ["hwh_bwn_chordUp", "hwh_bwn_chordDown"]
+            let has_legacy = corridor_routes.contains_key("ChordUp");
+            let (chord_name, keys): (&str, [&str; 2]) = if is_full {
+                ("hwh_bwn_chord", ["hwh_bwn_chordUp", "hwh_bwn_chordDown"])
+            } else if has_legacy {
+                ("Chord", ["ChordUp", "ChordDown"])
+            } else if corridor_routes.contains_key("sdah_rha_gedeUp") {
+                ("sdah_rha_gede", ["sdah_rha_gedeUp", "sdah_rha_gedeDown"])
+            } else if corridor_routes.contains_key("hwh_kgp_rhe_mainUp") {
+                (
+                    "hwh_kgp_rhe_main",
+                    ["hwh_kgp_rhe_mainUp", "hwh_kgp_rhe_mainDown"],
+                )
             } else {
-                ["ChordUp", "ChordDown"]
+                ("Chord", ["ChordUp", "ChordDown"])
             };
             let mut cids = Vec::new();
             for key in keys {
                 if let Some(route) = corridor_routes.get(key) {
                     if route.len() > 20 {
-                        // On full/mega network block near DKAE-KQU (~25% of Chord); on 3-corridor block mid-Chord (~50%)
+                        // On full/mega network block near DKAE-KQU (~25% of Chord); on 3-corridor / other trunks block mid (~50%)
                         let idx = if is_full { route.len() / 4 } else { route.len() / 2 };
                         for &c in &route[idx..(idx + 3).min(route.len())] {
                             cids.push(c);
@@ -194,11 +203,20 @@ pub fn generate_stress_preset_disruptions(
         }
         StressPreset::ChordSevereTsr4h => {
             let is_full = corridor_routes.contains_key("hwh_bwn_chordUp");
-            let chord_name = if is_full { "hwh_bwn_chord" } else { "Chord" };
-            let keys = if is_full {
-                ["hwh_bwn_chordUp", "hwh_bwn_chordDown"]
+            let has_legacy = corridor_routes.contains_key("ChordUp");
+            let (chord_name, keys): (&str, [&str; 2]) = if is_full {
+                ("hwh_bwn_chord", ["hwh_bwn_chordUp", "hwh_bwn_chordDown"])
+            } else if has_legacy {
+                ("Chord", ["ChordUp", "ChordDown"])
+            } else if corridor_routes.contains_key("sdah_rha_gedeUp") {
+                ("sdah_rha_gede", ["sdah_rha_gedeUp", "sdah_rha_gedeDown"])
+            } else if corridor_routes.contains_key("hwh_kgp_rhe_mainUp") {
+                (
+                    "hwh_kgp_rhe_main",
+                    ["hwh_kgp_rhe_mainUp", "hwh_kgp_rhe_mainDown"],
+                )
             } else {
-                ["ChordUp", "ChordDown"]
+                ("Chord", ["ChordUp", "ChordDown"])
             };
             let mut cids = Vec::new();
             for key in keys {
@@ -227,29 +245,35 @@ pub fn generate_stress_preset_disruptions(
         }
         StressPreset::FogCompoundStress => {
             let is_full = corridor_routes.contains_key("hwh_bwn_chordUp");
+            let has_legacy = corridor_routes.contains_key("ChordUp");
             let mut out = Vec::new();
             let on_chord = rng.gen_bool(0.6);
-            let corridor = if on_chord {
-                if is_full {
-                    "hwh_bwn_chord"
+            let (corridor, keys): (&str, [&str; 2]) = if is_full {
+                if on_chord {
+                    ("hwh_bwn_chord", ["hwh_bwn_chordUp", "hwh_bwn_chordDown"])
                 } else {
-                    "Chord"
+                    (
+                        "hwh_bdc_bwn_main",
+                        ["hwh_bdc_bwn_mainUp", "hwh_bdc_bwn_mainDown"],
+                    )
                 }
-            } else if is_full {
-                "hwh_bdc_bwn_main"
-            } else {
-                "Main"
-            };
-            let keys = if on_chord {
-                if is_full {
-                    ["hwh_bwn_chordUp", "hwh_bwn_chordDown"]
+            } else if has_legacy {
+                if on_chord {
+                    ("Chord", ["ChordUp", "ChordDown"])
                 } else {
-                    ["ChordUp", "ChordDown"]
+                    ("Main", ["MainUp", "MainDown"])
                 }
-            } else if is_full {
-                ["hwh_bdc_bwn_mainUp", "hwh_bdc_bwn_mainDown"]
+            } else if corridor_routes.contains_key("sdah_rha_gedeUp") {
+                ("sdah_rha_gede", ["sdah_rha_gedeUp", "sdah_rha_gedeDown"])
+            } else if corridor_routes.contains_key("hwh_kgp_rhe_mainUp") {
+                (
+                    "hwh_kgp_rhe_main",
+                    ["hwh_kgp_rhe_mainUp", "hwh_kgp_rhe_mainDown"],
+                )
+            } else if on_chord {
+                ("Chord", ["ChordUp", "ChordDown"])
             } else {
-                ["MainUp", "MainDown"]
+                ("Main", ["MainUp", "MainDown"])
             };
             let mut cids = Vec::new();
             for key in keys {
@@ -383,6 +407,11 @@ pub struct DelayProfile {
 }
 
 impl DelayProfile {
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, String> {
+        serde_json::from_slice(bytes)
+            .map_err(|e| format!("failed to parse delay profile bytes: {e}"))
+    }
+
     pub fn from_json_file(path: impl AsRef<Path>) -> Result<Self, String> {
         let f = File::open(path.as_ref())
             .map_err(|e| format!("failed to open {}: {e}", path.as_ref().display()))?;

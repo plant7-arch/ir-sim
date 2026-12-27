@@ -9,6 +9,7 @@ use ir_interlocking::{
 use ir_physics::{step_train, TrainConsist, TrainControl};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 use crate::clock::{EventClock, SimEventKind};
@@ -145,17 +146,28 @@ impl SimEngine {
         self.run_scenario(world, &ScenarioConfig::default(), None, trace)
     }
 
-    /// Runs a batch of scenarios in parallel via Rayon with deterministic per-seed results.
+    /// Runs a batch of scenarios in parallel via Rayon (or sequentially when `parallel` is disabled)
+    /// with deterministic per-seed results.
     pub fn run_scenarios_parallel(
         &self,
         world: &SimWorld,
         scenarios: &[ScenarioConfig],
         delay_profile: Option<&DelayProfile>,
     ) -> Result<Vec<SimMetrics>, String> {
-        scenarios
-            .par_iter()
-            .map(|sc| self.run_scenario(world, sc, delay_profile, None))
-            .collect()
+        #[cfg(feature = "parallel")]
+        {
+            scenarios
+                .par_iter()
+                .map(|sc| self.run_scenario(world, sc, delay_profile, None))
+                .collect()
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            scenarios
+                .iter()
+                .map(|sc| self.run_scenario(world, sc, delay_profile, None))
+                .collect()
+        }
     }
 
     /// Runs a full scenario (undisrupted or disrupted + freight + TSRs + fog cap)

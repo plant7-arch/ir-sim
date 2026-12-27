@@ -9,7 +9,7 @@ Unified 8-Benchmark Held-Out Evaluation:
      on both Level-1 Coordinator reroutes and Level-2 Loop entries)
 
 Suite A: 3 Uncapped Divisions (ER Howrah, ER Sealdah, SER Kharagpur), 10 held-out seeds 5000..5009.
-Suite B: Strictly Held-Out 2,393.71 km Greater Kolkata Mega-Network, 5 held-out seeds 6000..6004:
+Suite B: Strictly Held-Out 2,393.71 km Greater Kolkata Network, 5 held-out seeds 6000..6004:
   - Normal + TSRs
   - DKAE Outage 3h
   - Winter Fog
@@ -270,7 +270,7 @@ def main() -> None:
     else:
         b_start = max(0, args.start_suite_b)
 
-    print("\n=== SUITE B: Strictly Held-Out 2,394 km Greater Kolkata Mega-Network (5 Seeds 6000..6004, +200 Freight) ===", flush=True)
+    print("\n=== SUITE B: Strictly Held-Out 2,394 km Greater Kolkata Network (5 Seeds 6000..6004, +200 Freight) ===", flush=True)
     print(header, flush=True)
     print("-" * len(header), flush=True)
     seeds_b = list(range(6000, 6005))

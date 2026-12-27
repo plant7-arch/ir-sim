@@ -262,6 +262,30 @@ pub struct SimWorld {
 }
 
 impl CorridorSnapshot {
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let snap: Self = serde_json::from_slice(bytes)
+            .map_err(|e| format!("failed to parse JSON bytes: {e}"))?;
+        if snap.schema_version != SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported schema_version {} (expected {SCHEMA_VERSION})",
+                snap.schema_version
+            ));
+        }
+        Ok(snap)
+    }
+
+    pub fn from_bincode_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let snap: Self = bincode::deserialize(bytes)
+            .map_err(|e| format!("failed to deserialize bincode bytes: {e}"))?;
+        if snap.schema_version != SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported schema_version {} (expected {SCHEMA_VERSION})",
+                snap.schema_version
+            ));
+        }
+        Ok(snap)
+    }
+
     pub fn from_json_file(path: impl AsRef<Path>) -> Result<Self, String> {
         let f = File::open(path.as_ref())
             .map_err(|e| format!("failed to open {}: {e}", path.as_ref().display()))?;
@@ -466,5 +490,72 @@ impl CorridorSnapshot {
             down_start: CircuitId(self.down_start_circuit),
             timetable: self.timetable.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_snapshot() -> CorridorSnapshot {
+        CorridorSnapshot {
+            schema_version: SCHEMA_VERSION,
+            name: "test_corridor".to_string(),
+            corridor_length_m: 1_000.0,
+            centerline: vec![[0.0, 22.5, 88.3], [1_000.0, 22.51, 88.31]],
+            corridor_centerlines: HashMap::new(),
+            corridor_lengths_m: HashMap::from([("test".to_string(), 1_000.0)]),
+            corridor_routes: HashMap::from([("testUp".to_string(), vec![0])]),
+            terminal_platforms: HashMap::new(),
+            stations: vec![StationSpec {
+                id: 0,
+                code: "TST".to_string(),
+                name: "Test Station".to_string(),
+                chainage_m: 0.0,
+                lat: 22.5,
+                lon: 88.3,
+                has_overtaking_loop: false,
+            }],
+            circuits: vec![CircuitSpec {
+                length_m: 1_000.0,
+                grade: 0.0,
+                curve_deg: 0.0,
+                mps_m_s: 30.0,
+                kind: SerTrackKind::Main,
+                chainage_start_m: 0.0,
+                direction: SerDirection::Up,
+                station_id: Some(0),
+                section_id: SectionId::ChordLine,
+            }],
+            links: Vec::new(),
+            facing_switches: Vec::new(),
+            trailing_switches: Vec::new(),
+            up_start_circuit: 0,
+            down_start_circuit: 0,
+            signals: Vec::new(),
+            routes: Vec::new(),
+            single_line_sections: Vec::new(),
+            timetable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bincode_and_json_byte_loaders_round_trip() {
+        let snap = sample_snapshot();
+        let bin = bincode::serialize(&snap).expect("serialize bincode");
+        let decoded = CorridorSnapshot::from_bincode_bytes(&bin).expect("from_bincode_bytes");
+        assert_eq!(decoded, snap);
+
+        let js = serde_json::to_vec(&snap).expect("serialize json");
+        let decoded_js = CorridorSnapshot::from_json_bytes(&js).expect("from_json_bytes");
+        assert_eq!(decoded_js, snap);
+
+        // Wrong schema version must be rejected cleanly
+        let mut bad = snap;
+        bad.schema_version = SCHEMA_VERSION + 99;
+        let bad_bin = bincode::serialize(&bad).expect("serialize bad");
+        assert!(CorridorSnapshot::from_bincode_bytes(&bad_bin).is_err());
+        let bad_js = serde_json::to_vec(&bad).expect("serialize bad json");
+        assert!(CorridorSnapshot::from_json_bytes(&bad_js).is_err());
     }
 }

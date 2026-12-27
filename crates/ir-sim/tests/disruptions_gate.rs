@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+#[cfg(feature = "parallel")]
 use std::time::Instant;
 
 use ir_core::{CircuitId, Direction, MultiBlockTrain, TrackGraph, TrackKind};
@@ -10,6 +11,7 @@ use ir_sim::{
     CautionOrder, CorridorSnapshot, DelayProfile, ScenarioConfig, SeasonalRegime, SimConfig,
     SimEngine,
 };
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 fn root_dir() -> PathBuf {
@@ -199,8 +201,18 @@ fn statistical_delay_calibration_check() {
     };
     let engine = SimEngine::new(SimConfig::default());
 
+    #[cfg(feature = "parallel")]
     let results: Vec<_> = (100_u64..110_u64)
         .into_par_iter()
+        .map(|seed| {
+            let sc = ScenarioConfig::disrupted(seed, SeasonalRegime::Normal);
+            engine
+                .run_scenario(&world, &sc, Some(&profile), None)
+                .unwrap()
+        })
+        .collect();
+    #[cfg(not(feature = "parallel"))]
+    let results: Vec<_> = (100_u64..110_u64)
         .map(|seed| {
             let sc = ScenarioConfig::disrupted(seed, SeasonalRegime::Normal);
             engine
@@ -241,6 +253,7 @@ fn statistical_delay_calibration_check() {
     }
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn rayon_parallel_determinism_and_throughput() {
     let Some((world, profile)) = load_world_and_profile() else {

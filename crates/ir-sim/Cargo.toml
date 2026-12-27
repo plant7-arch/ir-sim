@@ -6,6 +6,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
+
 [dependencies]
 ir-core = { path = "../ir-core" }
 ir-physics = { path = "../ir-physics" }
@@ -15,7 +19,7 @@ serde_json.workspace = true
 bincode.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
-rayon.workspace = true
+rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
