@@ -3,6 +3,8 @@
 [![CI](https://github.com/plant7-arch/ir-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/plant7-arch/ir-sim/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+<img src="viewer/assets/hero.webp" alt="IR-Sim live Greater Kolkata railway digital twin" width="100%">
+
 **IR-Sim** is a pure-Rust + PyO3 physics-accurate digital twin, Electronic Interlocking (EI) safety kernel, and Hierarchical Graph Neural Network + Masked-PPO signal controller for Indian Railways, built independently from scratch on 100% real public railway, elevation, and timetable datasets.
 
 ### Key Highlights
