@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Indian Railways Live Dispatch &amp; Signalling Console</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="styles.css?v=20261228aj" />
+  <link rel="stylesheet" href="styles.css?v=20261228v6" />
 </head>
 <body>
-  <div id="app">
+  <div id="app" data-mobile-tab="vdu">
     <!-- Top Control Bar -->
     <header id="topbar">
       <!-- Row 1: Identity & Transport (left), Clock (center), Live Metrics & Actions (right) -->
@@ -87,7 +87,7 @@
       <div id="left-col">
         <!-- Moment 1: Main EI VDU / OSM Geographic Map Viewport -->
         <section id="vdu-panel" class="panel">
-          <div class="panel-header">
+          <div class="panel-header vdu-panel-header">
             <span id="vdu-title" class="panel-title">EI track-circuit and MACLS schematic</span>
             <div class="legend">
               <label class="toggle-lbl"><input id="chk-eoa" type="checkbox" checked /> Kavach EoA</label>
@@ -101,7 +101,8 @@
               <span class="legend-item"><i class="sw" style="background:#f472b6"></i>Express</span>
               <span class="legend-item"><i class="sw" style="background:#4cc38a"></i>EMU</span>
               <span class="legend-item"><i class="sw" style="background:#eab308"></i>Freight</span>
-              <span class="legend-sep"></span>
+            </div>
+            <div class="vdu-header-actions">
               <button id="btn-view-mode" class="btn btn-xs btn-view" type="button">EI schematic</button>
               <button id="btn-basemap-mode" class="btn btn-xs btn-basemap hidden" type="button" title="Toggle map basemap: Dark Geo or Terrain">Dark Geo</button>
               <button id="btn-expand-vdu" class="btn btn-xs" type="button" title="Shrink COA and inspector panels (F)">Expand</button>
@@ -179,6 +180,16 @@
         <div id="top-delayed-list" class="delayed-list"></div>
       </aside>
     </div>
+
+    <!-- Mobile View Switcher (visible <= 768px) -->
+    <nav id="mobile-tabs" class="mobile-tabs" aria-label="Console view switcher">
+      <button class="mobile-tab-btn is-active" type="button" data-tab="vdu" aria-pressed="true">Map / EI</button>
+      <button class="mobile-tab-btn" type="button" data-tab="coa" aria-pressed="false">COA Chart</button>
+      <button class="mobile-tab-btn" type="button" data-tab="inspector" aria-pressed="false">
+        <span>Inspector</span>
+        <span id="mobile-inspector-dot" class="mobile-tab-dot hidden" aria-hidden="true"></span>
+      </button>
+    </nav>
   </div>
 
   <!-- Settings Popover: Policy Comparison & Seed -->
@@ -319,6 +330,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script type="module" src="app.js?v=20261228ak"></script>
+  <script type="module" src="app.js?v=20261228v6"></script>
 </body>
 </html>

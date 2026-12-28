@@ -3157,6 +3157,9 @@ function updateInspector(snap) {
   if (state.selectedTrainId === null) {
     if (state.highlightedStationCode) {
       if (inspectorTitle && !state.sidebarCollapsed) inspectorTitle.textContent = "Station inspector";
+      const _dotStn = document.getElementById("mobile-inspector-dot");
+      const _appStn = document.getElementById("app");
+      if (_dotStn && _appStn && _appStn.getAttribute("data-mobile-tab") !== "inspector") _dotStn.classList.remove("hidden");
       renderStationInspector(snap);
     } else if (state.lastStationInspCode !== "__empty__") {
       if (inspectorTitle) inspectorTitle.textContent = "Inspector";
@@ -3179,6 +3182,9 @@ function updateInspector(snap) {
     return;
   }
   if (inspectorTitle && !state.sidebarCollapsed) inspectorTitle.textContent = "Train inspector";
+  const _dotTrn = document.getElementById("mobile-inspector-dot");
+  const _appTrn = document.getElementById("app");
+  if (_dotTrn && _appTrn && _appTrn.getAttribute("data-mobile-tab") !== "inspector") _dotTrn.classList.remove("hidden");
   state.lastStationInspCode = null;
 
   const color = trainColor(meta);
@@ -3824,9 +3830,10 @@ const customSelectMap = new WeakMap();
 
 function positionFixedMenu(anchorEl, menuEl, minW = 140) {
   const r = anchorEl.getBoundingClientRect();
-  const mw = Math.max(minW, Math.round(r.width));
+  const maxAllowedW = Math.max(120, window.innerWidth - 16);
+  const mw = Math.min(maxAllowedW, Math.max(minW, Math.round(r.width)));
   menuEl.style.minWidth = `${mw}px`;
-  const left = Math.max(4, Math.min(window.innerWidth - mw - 4, r.left));
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left));
   const spaceBelow = window.innerHeight - r.bottom - 8;
   const estH = Math.min(260, menuEl.scrollHeight || 200);
   if (spaceBelow >= estH || spaceBelow >= 120) {
@@ -4250,10 +4257,13 @@ function jumpToAction() {
       btnSettings.setAttribute("aria-expanded", String(willOpen));
       if (willOpen) {
         const r = btnSettings.getBoundingClientRect();
-        const pw = 344;
+        const pw = Math.min(344, window.innerWidth - 16);
         const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.right - pw));
+        const ph = settingsPopover.offsetHeight || 260;
+        const maxTop = Math.max(8, window.innerHeight - ph - 8);
+        const top = Math.min(maxTop, r.bottom + 4);
         settingsPopover.style.left = `${Math.round(left)}px`;
-        settingsPopover.style.top = `${Math.round(r.bottom + 4)}px`;
+        settingsPopover.style.top = `${Math.round(top)}px`;
       }
     });
   }
@@ -4995,7 +5005,54 @@ function jumpToAction() {
     if (state.draggingCoa) seekFromCoa(e, false);
   });
 
-  window.addEventListener("resize", resizeCanvases);
+  const appRootEl = document.getElementById("app");
+  const mobileTabBtns = Array.from(document.querySelectorAll(".mobile-tab-btn"));
+  const mobileInspectorDot = document.getElementById("mobile-inspector-dot");
+
+  function setMobileTab(tab) {
+    if (!appRootEl) return;
+    appRootEl.setAttribute("data-mobile-tab", tab);
+    for (const btn of mobileTabBtns) {
+      const active = btn.dataset.tab === tab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    if (tab === "inspector" && mobileInspectorDot) {
+      mobileInspectorDot.classList.add("hidden");
+    }
+    resizeCanvases();
+    requestAnimationFrame(() => {
+      resizeCanvases();
+      if (state.maplibreMap && state.maplibreReady) {
+        state.maplibreMap.resize();
+      }
+    });
+  }
+
+  for (const btn of mobileTabBtns) {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.tab) setMobileTab(btn.dataset.tab);
+    });
+  }
+
+  function syncResponsiveLayout() {
+    const compact = window.innerWidth <= 1024;
+    if (compact) {
+      if (sidebarPanelEl) sidebarPanelEl.style.width = "";
+      if (vduPanelEl) vduPanelEl.style.flex = "";
+      if (coaPanelEl) coaPanelEl.style.flex = "";
+      if (topDelayedList) topDelayedList.style.height = "";
+    }
+    if (mobileInspectorDot && appRootEl) {
+      const hasSelection = state.selectedTrainId !== null || Boolean(state.highlightedStationCode);
+      const onInspector = appRootEl.getAttribute("data-mobile-tab") === "inspector";
+      mobileInspectorDot.classList.toggle("hidden", !hasSelection || onInspector);
+    }
+    resizeCanvases();
+  }
+
+  window.addEventListener("resize", syncResponsiveLayout);
+  syncResponsiveLayout();
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => resizeCanvases());
     if (vduCanvas.parentElement) ro.observe(vduCanvas.parentElement);
