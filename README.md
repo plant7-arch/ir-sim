@@ -6,13 +6,13 @@
 
 <p align="center">
   <a href="https://plant7-arch.github.io/ir-sim/"><img src="https://img.shields.io/badge/Live_Console-Try_in_Browser-c724c4?style=flat&logo=googlechrome&logoColor=white" alt="Live Console" /></a>
-  <a href="#benchmarks"><img src="https://img.shields.io/badge/Benchmarks-8%2F8_Swept-22c55e?style=flat&logo=checkmarx&logoColor=white" alt="8/8 Benchmarks Swept" /></a>
   <a href="#benchmarks"><img src="https://img.shields.io/badge/Safety-0_SPADs_%7C_0_Collisions-34a4eb?style=flat&logo=adguard&logoColor=white" alt="Zero Safety Violations" /></a>
+  <a href="rl/"><img src="https://img.shields.io/badge/Policy-Hierarchical_GNN_%2B_Rollout-8B5CF6?style=flat&logo=pytorch&logoColor=white" alt="Hierarchical GNN + Rollout" /></a>
 </p>
 
 <p align="center">
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Benchmarks-8%2F8_Swept-22c55e?style=flat&logo=checkmarx&logoColor=white" alt="8/8 Benchmarks Swept" /></a>
   <a href="crates/"><img src="https://img.shields.io/badge/Engine-Pure_Rust_%2B_PyO3-E65100?style=flat&logo=rust&logoColor=white" alt="Pure Rust + PyO3" /></a>
-  <a href="rl/"><img src="https://img.shields.io/badge/Policy-Hierarchical_GNN_%2B_Rollout-8B5CF6?style=flat&logo=pytorch&logoColor=white" alt="Hierarchical GNN + Rollout" /></a>
   <a href="https://github.com/plant7-arch/ir-sim/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Version-v1.0.0-1f2937?style=flat&logo=github&logoColor=white" alt="Version v1.0.0" /></a>
   <a href="https://github.com/plant7-arch/ir-sim/actions/workflows/ci.yml"><img src="https://github.com/plant7-arch/ir-sim/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
