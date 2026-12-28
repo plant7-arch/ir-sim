@@ -1,20 +1,19 @@
 <h1 align="center">
-  <img src="viewer/assets/logo.png" height="48" align="absmiddle" alt="IR-Sim Greater Kolkata network logo" />&nbsp; IR-Sim
+  <img src="viewer/assets/logo.png" height="48" align="absmiddle" alt="IR-Sim Greater Kolkata network logo" />&nbsp; IR Sim
 </h1>
 
-<h3 align="center">Pure Rust Indian Railways digital twin &amp; hierarchical GNN signal controller</h3>
+<h3 align="center">Indian Railways digital twin &amp; hierarchical GNN signal controller</h3>
 
 <p align="center">
   <a href="https://plant7-arch.github.io/ir-sim/"><img src="https://img.shields.io/badge/Live_Console-Try_in_Browser-c724c4?style=flat&logo=googlechrome&logoColor=white" alt="Live Console" /></a>
   <a href="#benchmarks"><img src="https://img.shields.io/badge/Benchmarks-8%2F8_Swept-22c55e?style=flat&logo=checkmarx&logoColor=white" alt="8/8 Benchmarks Swept" /></a>
-  <a href="#benchmarks"><img src="https://img.shields.io/badge/Safety-0_SPADs_%7C_0_Collisions-005CED?style=flat" alt="Zero Safety Violations" /></a>
-  <a href="#try-it-in-your-browser"><img src="https://img.shields.io/badge/Browser-WebAssembly-654FF0?style=flat&logo=webassembly&logoColor=white" alt="WebAssembly Console" /></a>
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Safety-0_SPADs_%7C_0_Collisions-34a4eb?style=flat&logo=adguard&logoColor=white" alt="Zero Safety Violations" /></a>
 </p>
 
 <p align="center">
   <a href="crates/"><img src="https://img.shields.io/badge/Engine-Pure_Rust_%2B_PyO3-E65100?style=flat&logo=rust&logoColor=white" alt="Pure Rust + PyO3" /></a>
   <a href="rl/"><img src="https://img.shields.io/badge/Policy-Hierarchical_GNN_%2B_Rollout-8B5CF6?style=flat&logo=pytorch&logoColor=white" alt="Hierarchical GNN + Rollout" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/plant7-arch/ir-sim" alt="License: MIT" /></a>
+  <a href="https://github.com/plant7-arch/ir-sim/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Version-v1.0.0-1f2937?style=flat&logo=github&logoColor=white" alt="Version v1.0.0" /></a>
   <a href="https://github.com/plant7-arch/ir-sim/actions/workflows/ci.yml"><img src="https://github.com/plant7-arch/ir-sim/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -25,12 +24,12 @@
 </div>
 
 <p align="center">
-  <em>2,393.71 km Greater Kolkata railway digital twin with pure Rust physics, MACLS interlocking, Kavach ATP, and live GNN dispatching. <a href="https://plant7-arch.github.io/ir-sim/">Try the live console in your browser.</a></em>
+  <em>2,393.71 km Greater Kolkata railway digital twin, live GNN dispatching. <a href="https://plant7-arch.github.io/ir-sim/">Try the live console in your browser.</a></em>
 </p>
 
 <br />
 
-IR-Sim is a pure Rust and PyO3 railway physics digital twin, Electronic Interlocking (EI) safety kernel, and Hierarchical Graph Neural Network plus counterfactual rollout signal controller for Indian Railways. It is built from scratch on public OpenStreetMap, Copernicus DEM, and GTFS timetable datasets.
+IR Sim is a pure Rust and PyO3 railway physics digital twin, Electronic Interlocking (EI) safety kernel, and Hierarchical Graph Neural Network plus counterfactual rollout signal controller for Indian Railways. It is built from scratch on public OpenStreetMap, Copernicus DEM, and GTFS timetable datasets.
 
 The unified Greater Kolkata network stitches ER Howrah, ER Sealdah, SER Kharagpur, and the Andul–Calcutta Chord Link (ACCL) into one connected `TrackGraph` covering **2,393.71 km**, 34 corridors, 576 unique stations, 5,776 track circuits, 2,190 signals, 108 single-line sections, quadruple-track Fast/Slow suburban trunks, and **3,013 daily trains** (2,813 uncapped real GTFS plus 200 heavy freight). A full 24-hour single-threaded Rust replay finishes in **32.1 s** (**118.1 train-hours/s**), and the same engine compiles to WebAssembly to run live in the browser.
 
@@ -119,15 +118,4 @@ CITATION.cff        Machine-readable citation metadata
 
 Released under the [MIT License](LICENSE) by Rupam Neogi (`@plant7-arch`).
 
-If you use `ir-sim` in research or engineering work, please cite it using [`CITATION.cff`](CITATION.cff):
-
-```bibtex
-@software{neogi2026irsim,
-  author  = {Neogi, Rupam},
-  title   = {IR-Sim: Indian Railways Digital Twin and Hierarchical GNN+RL Signal Controller},
-  year    = {2026},
-  version = {0.1.0},
-  url     = {https://github.com/plant7-arch/ir-sim},
-  license = {MIT}
-}
-```
+If you use `ir-sim` in research or engineering work, please cite it using [`CITATION.cff`](CITATION.cff).
