@@ -19,7 +19,7 @@
 
 <div align="center">
   <a href="https://plant7-arch.github.io/ir-sim/">
-    <img width="720" height="405" alt="IR-Sim live Greater Kolkata railway digital twin" src="viewer/assets/hero.webp" />
+    <img width="720" height="404" alt="IR-Sim live Greater Kolkata railway digital twin" src="viewer/assets/hero.webp" />
   </a>
 </div>
 
