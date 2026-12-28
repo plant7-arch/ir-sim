@@ -1969,42 +1969,57 @@ canvas {
 @media (max-width: 1024px) {
   #workspace {
     flex-direction: column;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    gap: 10px;
+    overflow: hidden;
+    gap: 0;
     padding: 8px;
   }
 
   #left-col {
-    flex: 0 0 auto;
-    min-height: 70dvh;
-    gap: 8px;
+    flex: 1 1 0%;
+    min-height: 200px;
+    overflow: hidden;
+    gap: 0;
   }
 
   #vdu-panel {
-    flex: 2.2 1 360px !important;
-    min-height: 320px;
+    flex: 2.4 1 0%;
+    min-height: 140px;
   }
 
   #coa-panel {
-    flex: 1 1 200px !important;
-    min-height: 180px;
+    flex: 1 1 0%;
+    min-height: 100px;
   }
 
+  /* Flip #splitter-v into a horizontal row-resize bar between #left-col and #sidebar */
   #splitter-v {
-    display: none;
+    width: 100%;
+    height: 10px;
+    cursor: row-resize;
+  }
+
+  #splitter-v::after {
+    left: 0;
+    right: 0;
+    top: 4px;
+    bottom: auto;
+    width: auto;
+    height: 2px;
   }
 
   #sidebar {
     width: 100% !important;
-    flex: 0 0 auto;
+    flex: 0 0 216px;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: auto minmax(220px, 280px);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   #sidebar.is-collapsed {
     width: 100% !important;
+    flex: 0 0 36px !important;
+    height: 36px !important;
+    min-height: 36px !important;
     display: flex;
     flex-direction: column;
   }
@@ -2012,7 +2027,8 @@ canvas {
   #sidebar.is-collapsed .panel-header {
     flex-direction: row;
     justify-content: space-between;
-    padding: 6px 12px;
+    min-height: 34px;
+    padding: 4px 12px;
   }
 
   #sidebar.is-collapsed .panel-title {

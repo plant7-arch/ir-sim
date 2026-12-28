@@ -3460,6 +3460,7 @@ const PANEL_ARROW_SVG = {
 
 function syncPanelCollapse() {
   if (coaPanelEl) coaPanelEl.classList.toggle("is-collapsed", state.coaCollapsed);
+  const isStacked = window.innerWidth <= 1024;
   if (vduPanelEl) {
     vduPanelEl.style.flex = state.coaCollapsed ? "1 1 0%" : state.customVduFlex;
   }
@@ -3471,8 +3472,10 @@ function syncPanelCollapse() {
     btnToggleCoa.setAttribute("aria-label", coaLbl);
   }
   if (btnToggleSidebar) {
-    btnToggleSidebar.innerHTML = state.sidebarCollapsed ? PANEL_ARROW_SVG.left : PANEL_ARROW_SVG.right;
-    const sideLbl = state.sidebarCollapsed ? "Expand right panel" : "Shrink right panel";
+    btnToggleSidebar.innerHTML = isStacked
+      ? (state.sidebarCollapsed ? PANEL_ARROW_SVG.up : PANEL_ARROW_SVG.down)
+      : (state.sidebarCollapsed ? PANEL_ARROW_SVG.left : PANEL_ARROW_SVG.right);
+    const sideLbl = state.sidebarCollapsed ? "Expand inspector panel" : "Shrink inspector panel";
     btnToggleSidebar.title = sideLbl;
     btnToggleSidebar.setAttribute("aria-label", sideLbl);
   }
@@ -4311,13 +4314,15 @@ function jumpToAction() {
       if (!resizingH) return;
       const rect = leftColEl.getBoundingClientRect();
       const splitterSize = splitterH.getBoundingClientRect().height || 10;
-      const avail = Math.max(260, rect.height - splitterSize);
-      const minH = 120;
-      const vduH = Math.max(minH, Math.min(avail - minH, e.clientY - rect.top));
-      const coaH = Math.max(minH, avail - vduH);
-      state.customVduFlex = `0 0 ${Math.round(vduH)}px`;
+      const avail = Math.max(240, rect.height - splitterSize);
+      const minVdu = window.innerWidth <= 1024 ? 140 : 120;
+      const minCoa = window.innerWidth <= 1024 ? 100 : 120;
+      const vduH = Math.max(minVdu, Math.min(avail - minCoa, e.clientY - rect.top));
+      const vduRatio = Math.max(0.15, Math.min(0.85, vduH / avail));
+      const coaRatio = 1 - vduRatio;
+      state.customVduFlex = `${vduRatio.toFixed(4)} 1 0%`;
       vduPanelEl.style.flex = state.customVduFlex;
-      coaPanelEl.style.flex = `1 1 ${Math.round(coaH)}px`;
+      coaPanelEl.style.flex = `${coaRatio.toFixed(4)} 1 0%`;
       resizeCanvases();
     });
     const endH = () => {
@@ -4338,7 +4343,7 @@ function jumpToAction() {
       e.preventDefault();
       resizingV = true;
       splitterV.classList.add("is-dragging");
-      document.body.style.cursor = "col-resize";
+      document.body.style.cursor = window.innerWidth <= 1024 ? "row-resize" : "col-resize";
       if (state.sidebarCollapsed) {
         state.sidebarCollapsed = false;
         syncPanelCollapse();
@@ -4347,11 +4352,21 @@ function jumpToAction() {
     window.addEventListener("pointermove", (e) => {
       if (!resizingV) return;
       const rect = workspaceEl.getBoundingClientRect();
-      const padRight = 10;
-      const minW = 200;
-      const maxW = Math.max(minW, Math.min(540, Math.floor(rect.width * 0.5)));
-      const newW = Math.max(minW, Math.min(maxW, rect.right - padRight - e.clientX));
-      sidebarPanelEl.style.width = `${Math.round(newW)}px`;
+      if (window.innerWidth <= 1024) {
+        const padVert = 16;
+        const splitterVSize = splitterV.getBoundingClientRect().height || 10;
+        const leftMinH = state.coaCollapsed ? 186 : 250;
+        const minH = 110;
+        const maxH = Math.max(minH, Math.floor(rect.height - padVert - splitterVSize - leftMinH));
+        const newH = Math.max(minH, Math.min(maxH, rect.bottom - 8 - e.clientY));
+        sidebarPanelEl.style.flex = `0 0 ${Math.round(newH)}px`;
+      } else {
+        const padRight = 10;
+        const minW = 200;
+        const maxW = Math.max(minW, Math.min(540, Math.floor(rect.width * 0.5)));
+        const newW = Math.max(minW, Math.min(maxW, rect.right - padRight - e.clientX));
+        sidebarPanelEl.style.width = `${Math.round(newW)}px`;
+      }
       resizeCanvases();
     });
     const endV = () => {
@@ -5035,20 +5050,29 @@ function jumpToAction() {
     });
   }
 
+  let lastLayoutTier = null;
   function syncResponsiveLayout() {
-    const compact = window.innerWidth <= 1024;
-    if (compact) {
-      if (sidebarPanelEl) sidebarPanelEl.style.width = "";
-      if (vduPanelEl) vduPanelEl.style.flex = "";
-      if (coaPanelEl) coaPanelEl.style.flex = "";
-      if (topDelayedList) topDelayedList.style.height = "";
+    const tier = window.innerWidth <= 768 ? "mobile" : window.innerWidth <= 1024 ? "tablet" : "desktop";
+    if (tier !== lastLayoutTier) {
+      if (sidebarPanelEl) {
+        if (tier !== "desktop") sidebarPanelEl.style.width = "";
+        if (tier !== "tablet") sidebarPanelEl.style.flex = "";
+      }
+      if (tier === "mobile") {
+        if (vduPanelEl) vduPanelEl.style.flex = "";
+        if (coaPanelEl) coaPanelEl.style.flex = "";
+      }
+      if (tier !== "desktop" && topDelayedList) {
+        topDelayedList.style.height = "";
+      }
+      lastLayoutTier = tier;
     }
     if (mobileInspectorDot && appRootEl) {
       const hasSelection = state.selectedTrainId !== null || Boolean(state.highlightedStationCode);
       const onInspector = appRootEl.getAttribute("data-mobile-tab") === "inspector";
       mobileInspectorDot.classList.toggle("hidden", !hasSelection || onInspector);
     }
-    resizeCanvases();
+    syncPanelCollapse();
   }
 
   window.addEventListener("resize", syncResponsiveLayout);
